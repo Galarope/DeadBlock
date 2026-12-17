@@ -23,6 +23,7 @@ export const MAPS = {
     name: 'Northgate Mall', sub: 'Two-storey shopping mall', desc: 'Shops on two floors around a skylit atrium. Broken escalators, a bridge, a food court and a cinema.',
     fog: 0x0e0d14, density: 0.026, skyTop: 0x020306, stars: true, moon: true, hemi: [0x8a96b4, 0x3a3028, 1.35], moonColor: 0xa8bcff, moonI: 1.5, rain: false, hold: 'Hold the mall.',
     mistY: [0.3, 4.75], mistOpacity: 0.2, indoor: true,
+    vsBounds: [-39, 39, -51, 51], // versus spawns stay inside the building (the doors lead outside)
   },
 };
 const MAP_MIN = -80, MAP_MAX = 80;

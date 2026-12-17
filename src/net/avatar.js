@@ -1,18 +1,28 @@
-// Third-person body for the other players in co-op: a procedural soldier carrying their current
-// gun, with a walk cycle, crouch, lean, aim pitch and a name tag.
+// Third-person body for the other players in co-op and versus: a procedural soldier carrying their
+// current gun, with a walk cycle, crouch, lean, aim pitch and a name tag. In versus the uniform and a
+// glowing helmet band take the team colour, and enemy name tags are hidden behind walls.
 import * as THREE from 'three';
 import { buildGun, disposeGun } from '../weapons/gunModel.js';
 import { makeCanvas, canvasTexture, damp } from '../util.js';
 
-let MATS = null;
-function mats() {
-  if (MATS) return MATS;
+// uniform colours: co-op (olive), versus team 0 (blue), team 1 (rust)
+const UNIFORMS = {
+  n: { jacket: 0x56613f, pants: 0x3b4433, vest: 0x2a3024, helmet: 0x2f3628, band: null },
+  0: { jacket: 0x30506f, pants: 0x283444, vest: 0x1b2838, helmet: 0x26364a, band: 0x4aa8ff },
+  1: { jacket: 0x74392a, pants: 0x46302a, vest: 0x3a2118, helmet: 0x4a2a1e, band: 0xff7a3a },
+};
+const MATS = {};
+function mats(team) {
+  const key = team === 0 || team === 1 ? team : 'n';
+  if (MATS[key]) return MATS[key];
+  const U = UNIFORMS[key];
   const S = (color, roughness = 0.85, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
-  MATS = {
-    jacket: S(0x56613f), pants: S(0x3b4433), vest: S(0x2a3024, 0.7), boot: S(0x141414, 0.6),
-    skin: S(0xb98466, 0.65), helmet: S(0x2f3628, 0.6, 0.15), glove: S(0x23252a, 0.8), visor: S(0x0a0c10, 0.2, 0.6),
+  MATS[key] = {
+    jacket: S(U.jacket), pants: S(U.pants), vest: S(U.vest, 0.7), boot: S(0x141414, 0.6),
+    skin: S(0xb98466, 0.65), helmet: S(U.helmet, 0.6, 0.15), glove: S(0x23252a, 0.8), visor: S(0x0a0c10, 0.2, 0.6),
+    band: U.band === null ? null : new THREE.MeshBasicMaterial({ color: new THREE.Color(U.band).multiplyScalar(1.6), toneMapped: false }),
   };
-  return MATS;
+  return MATS[key];
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -33,7 +43,7 @@ function setLimb(m, a, b, r) {
   m.scale.set(1, Math.max(0.01, (len - r) / 1), 1);
 }
 
-function nameTag(text) {
+function nameTag(text, enemy = false) {
   const [c, g] = makeCanvas(256, 64);
   g.font = 'bold 34px Bahnschrift, Arial, sans-serif';
   g.textAlign = 'center';
@@ -41,17 +51,19 @@ function nameTag(text) {
   g.lineWidth = 6;
   g.strokeStyle = 'rgba(0,0,0,.85)';
   g.strokeText(text, 128, 32);
-  g.fillStyle = '#7dffa0';
+  g.fillStyle = enemy ? '#ff6a5a' : '#7dffa0';
   g.fillText(text, 128, 32);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTexture(c), depthTest: false, transparent: true }));
+  // allies show through walls; enemies don't (no wallhack)
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTexture(c), depthTest: enemy, transparent: true }));
   sp.scale.set(0.9, 0.225, 1);
   sp.renderOrder = 10;
   return sp;
 }
 
 export class Avatar {
-  constructor(scene, name) {
-    const M = mats();
+  /** opts: { team: 0 | 1, enemy } in versus. */
+  constructor(scene, name, opts = {}) {
+    const M = mats(opts.team);
     this.scene = scene;
     this.root = new THREE.Group();
     this.body = new THREE.Group(); // tips over when dead
@@ -88,6 +100,12 @@ export class Avatar {
     const visor = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.045, 0.05), M.visor);
     visor.position.set(0, 0.01, -0.1);
     this.headG.add(visor);
+    if (M.band) {
+      // glowing team band round the helmet: readable at night from any side
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.137, 0.014, 6, 24).rotateX(Math.PI / 2), M.band);
+      band.position.y = 0.03;
+      this.headG.add(band);
+    }
     // aim group: gun and forearms pitch with the view
     this.aim = new THREE.Group();
     this.aim.position.set(0, 0.55, 0);
@@ -98,7 +116,7 @@ export class Avatar {
       this.aim.add(h);
       return h;
     });
-    this.tag = nameTag(name);
+    this.tag = nameTag(name, !!opts.enemy);
     this.tag.position.y = 2.15;
     this.root.add(this.tag);
     this.gun = null;
@@ -134,6 +152,18 @@ export class Avatar {
     if (!this.gun) return out.copy(this.root.position).setY(this.root.position.y + 1.45);
     this.root.updateMatrixWorld(true);
     return this.gun.group.localToWorld(out.copy(this.gun.info.muzzle));
+  }
+
+  /** Hit volumes in world space (versus): head sphere, body capsule, legs capsule. */
+  hitShapes() {
+    const H = this._hs || (this._hs = { head: new THREE.Vector3(), b0: new THREE.Vector3(), b1: new THREE.Vector3(), l0: new THREE.Vector3(), l1: new THREE.Vector3() });
+    this.root.updateMatrixWorld(true);
+    this.headG.getWorldPosition(H.head);
+    this.upper.localToWorld(H.b0.set(0, 0.12, 0));
+    this.upper.localToWorld(H.b1.set(0, 0.55, 0));
+    H.l0.set(this.root.position.x, this.root.position.y + 0.15, this.root.position.z);
+    this.upper.localToWorld(H.l1.set(0, 0, 0));
+    return H;
   }
 
   update(dt, s) {

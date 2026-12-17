@@ -336,3 +336,25 @@ button { font-family: var(--font); cursor: pointer; }
 #coop-status { min-height: 22px; color: #9fdcaa; letter-spacing: 1px; margin: 0; }
 #coop-status.bad { color: var(--red); }
 .coop-pause { color: #9fdcaa; letter-spacing: 1px; margin: 0; }
+
+/* versus */
+#coop .row2 { display: flex; gap: 14px; flex-wrap: wrap; }
+#coop .cp .team { float: right; padding: 0 8px; border: 1px solid var(--tc); color: var(--tc); font-size: 13px; letter-spacing: 2px; }
+#coop .cp.t0 { border-left-color: #4aa8ff; background: rgba(74,168,255,.08); }
+#coop .cp.t1 { border-left-color: #ff7a3a; background: rgba(255,122,58,.08); }
+#coop .cp.click { cursor: pointer; }
+#coop .cp.click:hover { background: rgba(255,255,255,.12); }
+#vsbar { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: none; align-items: stretch; gap: 10px; }
+body.versus #vsbar { display: flex; }
+body.versus .wavebox, body.versus #zleft, body.versus #mods, body.versus #cash, body.versus .scorebox, body.versus #powerups,
+body.versus #combo, body.versus #trapbox, body.versus #bossbar, body.versus #cashpops,
+body.versus #shop .tabs [data-id=traps], body.versus #shop .tabs [data-id=supplies], body.versus #shop-start, body.versus #shop-cash { display: none !important; }
+.vs-team { display: flex; align-items: center; gap: 12px; padding: 4px 16px; background: rgba(0,0,0,.5); border-bottom: 3px solid var(--tc); }
+.vs-team span { letter-spacing: 3px; font-size: 16px; color: var(--tc); }
+.vs-team b { font-size: 40px; line-height: 1.1; color: #fff; }
+.vs-team.mine { box-shadow: inset 0 0 0 1px var(--tc); }
+.vs-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 150px; padding: 2px 10px; background: rgba(0,0,0,.35); }
+.vs-mid em { font-style: normal; letter-spacing: 2px; color: #bbb; font-size: 13px; }
+.vs-mid i { font-style: normal; font-size: 26px; color: #fff; line-height: 1.1; }
+.vs-mid small { color: #888; font-size: 11px; letter-spacing: 1px; }
+.screen h2.win { color: var(--acc); }

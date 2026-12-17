@@ -13,7 +13,7 @@ export class HUD {
     this.root = $('hud');
     this.els = {};
     for (const id of ['cross', 'hitmarker', 'hurt', 'lowhp', 'dmgind', 'wave', 'zleft', 'cash', 'score', 'combo', 'hpfill', 'hptext', 'armorfill', 'armorrow',
-      'trapbox', 'nadekey', 'wname', 'watts', 'amag', 'ares', 'nades', 'wbar', 'banner', 'bannertext', 'bannersub', 'prompt', 'powerups', 'bossbar', 'bossfill', 'bossname', 'scope', 'popups', 'reloadhint', 'killfeed', 'mods']) {
+      'trapbox', 'nadekey', 'wname', 'watts', 'amag', 'ares', 'nades', 'wbar', 'banner', 'bannertext', 'bannersub', 'prompt', 'powerups', 'bossbar', 'bossfill', 'bossname', 'scope', 'popups', 'reloadhint', 'killfeed', 'mods', 'vsbar']) {
       this.els[id] = $(id);
     }
     this.last = {};
@@ -246,14 +246,17 @@ export class HUD {
         c.restore();
       }
     }
-    // teammates (co-op): green, or on the rim when out of range
+    // teammates (co-op): green, or on the rim when out of range. Versus: enemies only for a moment after a loud shot
+    const vs = g.versus.on;
     for (const m of g.coop.peers.values()) {
       if (!m.s) continue;
+      const enemy = vs && !g.versus.isAlly(m.id);
+      if (enemy && (m.s.dead || !(m.seenT > g.time))) continue;
       const dx = m.s.x - p.pos.x, dz = m.s.z - p.pos.z;
       let rx = dx * cy - dz * sy, ry = dx * sy + dz * cy;
       const d = Math.hypot(rx, ry) * k;
       if (d > R - 6) { rx *= (R - 6) / d; ry *= (R - 6) / d; }
-      c.fillStyle = m.s.dead ? 'rgba(120,140,120,.7)' : '#5dff8a';
+      c.fillStyle = enemy ? '#ff3b30' : m.s.dead ? 'rgba(120,140,120,.7)' : '#5dff8a';
       c.beginPath(); c.arc(rx * (d > R - 6 ? 1 : k), ry * (d > R - 6 ? 1 : k), 4, 0, Math.PI * 2); c.fill();
     }
     // player arrow
@@ -371,6 +374,9 @@ export class HUD {
       e.mods.innerHTML = g.mods.list.map((k) => `<div class="mod ${WAVE_MODS[k].good ? 'good' : ''}"><b>${WAVE_MODS[k].name}</b>${WAVE_MODS[k].desc}</div>`).join('');
     });
 
+    // versus score bar
+    if (g.versus.on) this.set('vs', g.versus.hudKey(), () => (e.vsbar.innerHTML = g.versus.hudHTML()));
+
     // boss bar
     const boss = g.zombies.alive.find((z) => z.T.boss);
     if (boss) {
@@ -387,7 +393,8 @@ export class HUD {
 
     // prompt
     let prompt = '';
-    if (g.phase === 'intermission' && !p.dead) prompt = `<kbd>${actKey('armory')}</kbd> Armory &nbsp;·&nbsp; <kbd>${actKey('nextWave')}</kbd> ${g.coop.active ? 'Ready' : 'Start next wave'}`;
+    if (g.versus.on) prompt = g.versus.prompt(actKey);
+    else if (g.phase === 'intermission' && !p.dead) prompt = `<kbd>${actKey('armory')}</kbd> Armory &nbsp;·&nbsp; <kbd>${actKey('nextWave')}</kbd> ${g.coop.active ? 'Ready' : 'Start next wave'}`;
     this.set('prompt', prompt, (v) => {
       e.prompt.innerHTML = v;
       e.prompt.style.display = v ? 'block' : 'none';

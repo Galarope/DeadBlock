@@ -5,11 +5,13 @@
 // which applies them and sends the kill reward back to whoever made the kill. Every player moves
 // their own body and sends its state 20 times a second; the host passes it on to the others.
 // Hazards on the ground (acid, gas, fire) run on every machine and each one only hurts its own player.
+// The same lobby also starts versus matches (teams of players, no zombies): see versus.js.
 import * as THREE from 'three';
 import { Net } from './net.js';
 import { Avatar } from './avatar.js';
 import { MAPS } from '../world.js';
 import { settings, saveSettings } from '../settings.js';
+import { TEAMS, MODE_NAMES } from './versus.js';
 
 const MAX_PLAYERS = 4;
 const STATE_DT = 1 / 20, SNAP_DT = 1 / 15, GEAR_DT = 0.5;
@@ -39,6 +41,21 @@ export class Coop {
     this.gearKey = '';
     this.spec = -1; // the teammate we watch while dead
     this.over = false;
+    this.mode = 'coop'; // coop | rounds | dm (versus)
+    this.teams = new Map(); // versus: player id -> team 0 | 1
+    this.vs = null; // versus settings of the running match (null in co-op)
+  }
+
+  teamSizes() {
+    const n = [0, 0];
+    for (const [id, t] of this.teams) if (id === this.myId || this.peers.has(id)) n[t]++;
+    return n;
+  }
+
+  /** Host: what a versus match starts with (null for co-op). */
+  makeVs() {
+    if (this.mode === 'coop') return null;
+    return { mode: this.mode, teams: [...this.teams].filter(([id]) => id === this.myId || this.peers.has(id)) };
   }
 
   // ---------------------------------------------------------------- basics
@@ -89,7 +106,7 @@ export class Coop {
 
   makeAvatar(p) {
     if (p.avatar) return;
-    p.avatar = new Avatar(this.g.scene, p.name);
+    p.avatar = new Avatar(this.g.scene, p.name, this.g.versus.avatarOpts(p.id));
     if (p.gun) p.avatar.setGun(p.gun.w, p.gun.lo);
   }
 
@@ -99,6 +116,7 @@ export class Coop {
     p.avatar?.dispose();
     this.peers.delete(id);
     this.ready.delete(id);
+    this.teams.delete(id);
   }
 
   // ---------------------------------------------------------------- lobby (UI)
@@ -131,6 +149,21 @@ export class Coop {
     sel.innerHTML = Object.keys(MAPS).map((id) => `<option value="${id}" ${id === settings.map ? 'selected' : ''}>${esc(MAPS[id].name)}</option>`).join('');
     sel.onchange = () => {
       this.map = sel.value;
+      this.sendLobby();
+    };
+    const mode = $('coop-mode');
+    mode.value = this.mode;
+    mode.onchange = () => {
+      this.mode = mode.value;
+      this.sendLobby();
+    };
+    // host: click a player to move them to the other team
+    $('coop-players').onclick = (e) => {
+      const row = e.target.closest('.cp.click');
+      if (!row || !this.host || this.active) return;
+      const id = +row.dataset.id;
+      this.teams.set(id, 1 - (this.teams.get(id) ?? 0));
+      this.g.audio.uiClick();
       this.sendLobby();
     };
     this.status('');
@@ -167,6 +200,8 @@ export class Coop {
     this.client = false;
     this.myId = 0;
     this.map = $('coop-map').value || settings.map;
+    this.mode = $('coop-mode').value || 'coop';
+    this.teams = new Map([[0, 0]]);
     $('coop-choose').classList.add('hidden');
     $('coop-hostbox').classList.remove('hidden');
     $('coop-invcode').value = '';
@@ -216,32 +251,42 @@ export class Coop {
   }
 
   renderPlayers() {
+    const vs = this.mode !== 'coop';
     const list = [[this.myId, this.myName() + ' (you)'], ...[...this.peers.values()].map((p) => [p.id, p.name])];
-    const html = list.map(([, n], i) => `<div class="cp"><b>${i + 1}</b> ${esc(n)}</div>`).join('');
+    const html = list.map(([id, n], i) => {
+      const t = this.teams.get(id) ?? 0;
+      const chip = vs ? `<span class="team" style="--tc:${TEAMS[t].color}">${TEAMS[t].name}</span>` : '';
+      return `<div class="cp ${vs ? 't' + t : ''} ${vs && this.host ? 'click' : ''}" data-id="${id}"><b>${i + 1}</b> ${esc(n)}${chip}</div>`;
+    }).join('');
+    const n = this.teamSizes();
     if (this.host) {
-      $('coop-players').innerHTML = html;
-      $('coop-start').disabled = !this.peers.size;
+      $('coop-players').innerHTML = html + (vs ? `<p class="coop-hint">Click a player to switch their team · ${n[0]}v${n[1]}${n[0] && n[1] ? '' : ' · each team needs a player'}</p>` : '');
+      $('coop-start').disabled = !this.peers.size || (vs && (!n[0] || !n[1]));
       $('coop-invite').disabled = this.peers.size + 1 >= MAX_PLAYERS;
     } else {
-      $('coop-players2').innerHTML = html + (this.peers.size ? `<p>Map: <b>${esc(MAPS[this.map]?.name || this.map)}</b> · waiting for the host to start…</p>` : '');
+      $('coop-players2').innerHTML = html + (this.peers.size ? `<p>Map: <b>${esc(MAPS[this.map]?.name || this.map)}</b> · Mode: <b>${esc(MODE_NAMES[this.mode] || '')}${vs ? ' ' + n[0] + 'v' + n[1] : ''}</b> · waiting for the host to start…</p>` : '');
     }
   }
 
   /** Host: the player list (and chosen map) to everyone. */
   sendLobby() {
     if (!this.host) return;
-    this.emit({ t: 'lobby', map: this.map, pl: [[0, this.myName()], ...[...this.peers.values()].map((p) => [p.id, p.name])] });
+    this.emit({ t: 'lobby', map: this.map, mode: this.mode, tm: [...this.teams], pl: [[0, this.myName()], ...[...this.peers.values()].map((p) => [p.id, p.name])] });
     this.renderPlayers();
   }
 
   startMatch() {
     if (!this.host || !this.peers.size) return;
-    this.emit({ t: 'start', map: this.map });
-    this.begin(this.map);
+    const n = this.teamSizes();
+    if (this.mode !== 'coop' && (!n[0] || !n[1])) { this.status('Each team needs at least one player.', true); return; }
+    const vs = this.makeVs();
+    this.emit({ t: 'start', map: this.map, vs });
+    this.begin(this.map, vs);
   }
 
-  /** Everyone: go into the game. */
-  begin(map) {
+  /** Everyone: go into the game (vs: versus settings, or null for co-op). */
+  begin(map, vs = null) {
+    this.vs = vs;
     this.active = true;
     this.over = false;
     $('coop').classList.add('hidden');
@@ -250,8 +295,13 @@ export class Coop {
 
   /** Host: "play again" after a wipe brings everyone back. */
   restart() {
-    this.emit({ t: 'start', map: this.map });
-    this.begin(this.map);
+    const vs = this.vs ? this.makeVs() : null;
+    if (vs) {
+      const n = this.teamSizes();
+      if (!n[0] || !n[1]) { $('go-best').textContent = 'Not enough players left for a rematch: each team needs one.'; return; }
+    }
+    this.emit({ t: 'start', map: this.map, vs });
+    this.begin(this.map, vs);
   }
 
   /** Close the links and forget the session. */
@@ -266,6 +316,8 @@ export class Coop {
     this.ready.clear();
     this.host = this.client = this.active = false;
     this.myId = 0;
+    this.teams.clear();
+    this.vs = null;
     this.spec = -1;
     if (this.g.zombies) this.g.zombies.puppet = false;
   }
@@ -290,6 +342,7 @@ export class Coop {
     if (this.active) this.g.hud.feed(`${p.name} left the game`, 'warn');
     this.dropPeer(id);
     this.emit({ t: 'left', i: id });
+    if (this.active) this.g.versus.onPeerLeft(id);
     if (!this.active) this.sendLobby();
   }
 
@@ -298,10 +351,12 @@ export class Coop {
     const g = this.g, Z = g.zombies;
     if (this.host) {
       // the host hears only from clients; from = their player id
+      if (g.versus.on && this.active && g.versus.onMessage(from, m)) return;
       switch (m.t) {
         case 'hello':
           if (this.active) { this.net.send(from, { t: 'full' }); return; }
           this.peer(from, String(m.n || '').slice(0, 14));
+          if (!this.teams.has(from)) { const n = this.teamSizes(); this.teams.set(from, n[0] <= n[1] ? 0 : 1); }
           this.net.send(from, { t: 'welcome', id: from });
           this.sendLobby();
           this.status(`${this.peers.get(from).name} joined.`);
@@ -351,20 +406,24 @@ export class Coop {
       case 'full': this.status('That game has already started.', true); return;
       case 'lobby':
         this.map = m.map;
+        this.mode = m.mode || 'coop';
+        this.teams = new Map(m.tm || []);
         for (const [id, n] of m.pl) if (id !== this.myId) this.peer(id, n);
         for (const id of [...this.peers.keys()]) if (!m.pl.some(([i]) => i === id)) this.dropPeer(id);
         this.renderPlayers();
         return;
-      case 'start': this.begin(m.map); return;
+      case 'start': this.begin(m.map, m.vs || null); return;
       case 'bye': this.onClose(0); return;
       case 'left':
         if (this.peers.has(m.i)) { g.hud.feed(`${this.peers.get(m.i).name} left the game`, 'warn'); this.dropPeer(m.i); }
+        g.versus.forget(m.i);
         return;
       case 'ps': this.takeState(this.peer(m.i), m); return;
       case 'gear': this.takeGear(this.peer(m.i), m); return;
       case 'shot': this.showShot(m.i, m); return;
     }
     if (!this.active || g.state === 'menu') return;
+    if (g.versus.on && g.versus.onMessage(from, m)) return;
     switch (m.t) {
       case 'snap': {
         const now = performance.now() / 1000;
@@ -437,6 +496,9 @@ export class Coop {
     this.gearKey = '';
     if (!this.active) return;
     for (const p of this.peers.values()) {
+      // rebuilt every game: the uniform depends on the team in versus
+      p.avatar?.dispose();
+      p.avatar = null;
       this.makeAvatar(p);
       p.nb.length = 0;
     }
@@ -508,6 +570,7 @@ export class Coop {
     if (!p || !p.avatar) return;
     const g = this.g;
     const mz = p.avatar.muzzle(new THREE.Vector3());
+    if (!m.sp) p.seenT = this.g.time + 2.5; // versus radar: loud shots give you away
     g.audio.shot(m.w, !!m.sp, mz);
     if (m.e) g.effects.tracer(mz, V(m.e), m.c, 0.012);
     if (!m.sp) g.effects.flash(mz, m.w === 'tesla' ? 0x60c8ff : 0xffb060, 14, 0.05, 6);
@@ -576,11 +639,12 @@ export class Coop {
       if (!p.avatar) this.makeAvatar(p);
       p.avatar.update(dt, s);
     }
-    if (pl.dead) this.spectate(dt);
+    if (pl.dead && (!g.versus.on || g.versus.mode === 'rounds')) this.spectate(dt);
   }
 
   hostUpdate(dt) {
     const g = this.g;
+    if (g.versus.on) return; // versus runs its own clock (Versus.update)
     // zombies and the wave state, in a few small messages
     this.snapT -= dt;
     if (this.snapT <= 0) {
@@ -610,7 +674,8 @@ export class Coop {
   spectate(dt) {
     const g = this.g, pl = g.player;
     if (pl.deathT < 2.2) return;
-    const alive = [...this.peers.values()].filter((p) => p.s && !p.s.dead);
+    let alive = [...this.peers.values()].filter((p) => p.s && !p.s.dead);
+    if (g.versus.on) alive = alive.filter((p) => g.versus.isAlly(p.id));
     if (!alive.length) return;
     if (!g.paused && g.input.actHit('fire')) this.spec++;
     const p = alive[((this.spec % alive.length) + alive.length) % alive.length];

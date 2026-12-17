@@ -76,6 +76,8 @@ export class WeaponController {
   }
 
   reset() {
+    const vs = this.game.versus;
+    if (vs && this.versusKit) vs.saveKit(this); // keep the attachments picked for the next versus match
     for (const id of Object.keys(this.owned)) {
       const w = this.owned[id];
       if (w.model) { this.root.remove(w.model); disposeGun(w.model); }
@@ -84,20 +86,29 @@ export class WeaponController {
     this.currentId = null;
     this.lastId = null;
     this.resetState();
+    this.versusKit = !!(vs && vs.on);
+    if (this.versusKit) { vs.giveAll(this); return; } // versus: the whole arsenal, for free
     this.give('pistol');
     this.equip('pistol', true);
+  }
+
+  /** Weapon mastery bonus (none in versus: everyone fights with the same guns). */
+  mastery(id) {
+    return this.game.versus?.on ? null : masteryBonus(id);
   }
 
   get cur() {
     return this.owned[this.currentId];
   }
 
-  give(id) {
+  /** Add a weapon (optionally with a saved loadout of attachments and skin). */
+  give(id, saved = null) {
     if (this.owned[id]) return this.owned[id];
-    const w = { id, loadout: defaultLoadout(id), ownedAtt: new Set(), mag: 0, reserve: 0, stats: null, model: null, info: null };
+    const w = { id, loadout: { ...defaultLoadout(id), ...(saved || {}) }, ownedAtt: new Set(), mag: 0, reserve: 0, stats: null, model: null, info: null };
     for (const slot of SLOTS) w.ownedAtt.add(slot + ':' + w.loadout[slot]);
-    w.loadout.skin = 'default';
+    w.loadout.skin = w.loadout.skin || 'default';
     w.ownedAtt.add('skin:default');
+    w.ownedAtt.add('skin:' + w.loadout.skin);
     this.owned[id] = w;
     this.rebuild(id);
     w.mag = w.stats.mag;
@@ -108,7 +119,7 @@ export class WeaponController {
   rebuild(id) {
     const w = this.owned[id];
     const prevMagMax = w.stats ? w.stats.mag : 0;
-    w.stats = computeStats(id, w.loadout, this.game.player.perks, masteryBonus(id));
+    w.stats = computeStats(id, w.loadout, this.game.player.perks, this.mastery(id));
     if (w.model) {
       this.root.remove(w.model);
       disposeGun(w.model);
@@ -124,7 +135,7 @@ export class WeaponController {
   /** Recompute stats only (keeps the current model and animation state). */
   restat(id) {
     const w = this.owned[id];
-    if (w) w.stats = computeStats(id, w.loadout, this.game.player.perks, masteryBonus(id));
+    if (w) w.stats = computeStats(id, w.loadout, this.game.player.perks, this.mastery(id));
   }
 
   rebuildAll() {
@@ -286,7 +297,8 @@ export class WeaponController {
     this.semiQueued = Math.max(0, this.semiQueued - dt);
 
     // ---- melee
-    if (input.actHit('melee') && this.meleeT <= 0 && !p.dead && !this.switchDir) {
+    const hold = !!g.versus?.holdFire; // versus: no shooting while frozen at the spawn
+    if (input.actHit('melee') && this.meleeT <= 0 && !p.dead && !this.switchDir && !hold) {
       this.meleeT = MELEE_T;
       this.meleeHit = false;
       this.meleeWhoosh = false;
@@ -342,7 +354,7 @@ export class WeaponController {
     if (input.actHit('fire')) this.semiQueued = 0.2;
     const trigger = s.auto ? fireHeld : this.semiQueued > 0;
     if (!fireHeld) this.dryClicked = false;
-    if (trigger && !p.dead) {
+    if (trigger && !p.dead && !hold) {
       if (p.sprinting) p.noSprintT = 0.45;
       const ready = this.fireCd <= 0 && !busy && this.sprintK < 0.35 && this.pumpT > 0.7;
       if (ready) {
@@ -371,7 +383,7 @@ export class WeaponController {
 
   updateBow(dt, busy) {
     const g = this.game, input = g.input, p = g.player, w = this.cur, s = w.stats;
-    const canDraw = !busy && !p.dead && !this.reloading && w.mag > 0 && this.sprintK < 0.35;
+    const canDraw = !busy && !p.dead && !this.reloading && w.mag > 0 && this.sprintK < 0.35 && !g.versus?.holdFire;
     if (input.act('fire') && canDraw) {
       if (this.charge === 0) g.audio.bowDraw(s.drawTime);
       this.charge = Math.min(1, this.charge + dt / s.drawTime);

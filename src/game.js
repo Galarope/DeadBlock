@@ -27,6 +27,7 @@ import { Shop } from './ui/shop.js';
 import { rand, clamp, pick, makeCanvas, canvasTexture, radialTexture } from './util.js';
 import { WAVE_MODS, LIVE_EVENTS, noMods, rollMods, modsFrom } from './events.js';
 import { Coop } from './net/coop.js';
+import { Versus } from './net/versus.js';
 
 const $ = (id) => document.getElementById(id);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
@@ -133,6 +134,7 @@ export class Game {
     this.effects.setFog(this.world.fogColor, this.world.fogDensity);
     this.effects.groundY = (x, y, z) => this.world.groundBelow(x, y, z);
     this.player = new Player(this);
+    this.versus = new Versus(this);
     this.zombies = new ZombieManager(this, assets);
     this.traps = new TrapManager(this);
     this.hud = new HUD(this);
@@ -594,6 +596,7 @@ export class Game {
     this.paused = true;
     this.input.releaseAll();
     $('pause-coop').classList.toggle('hidden', !this.coop.active);
+    $('pause-coop').textContent = this.versus.on ? 'Versus: the match keeps running. Click RESUME to get back in.' : 'Co-op: the game keeps running. Click RESUME to get back in.';
     $('pause').classList.remove('hidden');
   }
 
@@ -606,6 +609,7 @@ export class Game {
 
   quitToMenu() {
     this.coop.leave();
+    this.versus.stop();
     this.paused = false;
     this.shopOpen = false;
     this.shop.close();
@@ -618,7 +622,7 @@ export class Game {
   }
 
   openShop() {
-    if (this.phase !== 'intermission') {
+    if (this.phase !== 'intermission' && !this.versus.on) {
       this.hud.feed('The armory opens between waves', 'warn');
       this.audio.error();
       return;
@@ -645,6 +649,7 @@ export class Game {
 
   // ---------------------------------------------------------------- game flow
   newGame() {
+    this.versus.setup(this.coop.active ? this.coop.vs : null);
     this.zombies.clear();
     this.traps.clear();
     this.runStart = performance.now();
@@ -664,13 +669,14 @@ export class Game {
     this.setMods(noMods());
     this.state = 'play';
     this.paused = false;
-    this.phase = 'intermission';
+    this.phase = this.versus.on ? 'versus' : 'intermission';
     this.remainingNet = 0;
     this.pickupSeq = 0;
     this.zombies.puppet = this.coop.client;
     this.zombies.nidSeq = 0;
     this.coop.onNewGame();
     this.hud.show(true);
+    if (this.versus.on) { this.versus.begin(); return; }
     this.hud.banner(this.world.def.name.toUpperCase(), (this.world.def.hold || 'Hold the block.') + ` Press ${actKey('armory')} to visit the armory before the first wave.`, 4.5, 'title');
   }
 
@@ -827,6 +833,7 @@ export class Game {
   }
 
   shootRay(origin, dir, s, opts = {}) {
+    if (this.versus.on) return this.versus.shootRay(origin, dir, s, opts);
     const wh = this.world.raycast(origin, dir, 260);
     const maxT = wh ? wh.t : 260;
     const hits = this.zombies.raycast(origin, dir, maxT, this._hits);
@@ -945,6 +952,7 @@ export class Game {
 
   /** Stormcaller: an arc that jumps between nearby zombies. */
   teslaFire(origin, fwd, s, muzzle) {
+    if (this.versus.on) return this.versus.tesla(origin, fwd, s, muzzle);
     const range = s.range;
     const wh = this.world.raycast(origin, fwd, range);
     const maxT = wh ? wh.t : range;
@@ -1006,6 +1014,24 @@ export class Game {
     mesh.lookAt(_v1.copy(pos).add(dir));
     this.scene.add(mesh);
     this.projectiles.push({ type: 'arrow', mesh, pos: pos.clone(), vel: dir.clone().multiplyScalar(a.speed), fuse: 6, ...a, dmgBoost: this.powerups.rage > 0 ? 2 : 1, hitSet: new Set(), counted: false });
+    this.versus.shareProj('arrow', pos, dir.clone().multiplyScalar(a.speed), { b: a.burn ? 1 : 0 });
+  }
+
+  /** Versus: someone else's grenade, rocket or arrow in flight. Only for show: the blast and the hits come separately. */
+  addGhostProjectile(m) {
+    const pos = new THREE.Vector3(...m.p), vel = new THREE.Vector3(...m.v);
+    let mesh;
+    if (m.ty === 'arrow') {
+      mesh = this.arrowTpl.clone();
+      mesh.lookAt(_v1.copy(pos).add(vel));
+    } else {
+      mesh = new THREE.Mesh(this.grenadeGeo, m.ty === 'gl' ? this.glMat : this.grenadeMat);
+      if (m.ty === 'gl') mesh.scale.set(0.8, 0.8, 1.6);
+      mesh.castShadow = true;
+    }
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
+    this.projectiles.push({ type: m.ty, mesh, pos, vel, fuse: m.ty === 'frag' ? m.f || 1.9 : 6, ghost: true, burn: !!m.b, travelled: 0, hitSet: new Set() });
   }
 
   updateArrow(p, dt) {
@@ -1015,7 +1041,8 @@ export class Game {
     const dir = _v1.copy(p.vel).divideScalar(speed || 1);
     const wh = this.world.raycast(p.pos, dir, step);
     const maxT = wh ? wh.t : step;
-    const zh = this.zombies.raycast(p.pos, dir, maxT, this._hits);
+    if (!p.ghost && this.versus.on && this.versus.arrowHits(p, dir, maxT)) return true;
+    const zh = p.ghost ? [] : this.zombies.raycast(p.pos, dir, maxT, this._hits);
     for (const h of zh) {
       const z = h.z;
       if (p.hitSet.has(z)) continue;
@@ -1048,8 +1075,8 @@ export class Game {
       p.mesh.lookAt(_v2.copy(p.mesh.position).add(dir));
       this.effects.impact(wh.point, wh.normal, !!wh.collider?.metal);
       this.audio.arrowHit(wh.point, false);
-      if (wh.barrel) this.damageBarrel(wh.barrel, p.damage * p.dmgBoost);
-      if (p.explosive) { this.explode(wh.point.clone(), 3.0, p.damage * 0.65 * p.dmgBoost, { self: 10, small: true, source: 'arrow' }); this.scene.remove(p.mesh); }
+      if (wh.barrel && !p.ghost) this.damageBarrel(wh.barrel, p.damage * p.dmgBoost);
+      if (p.explosive && !p.ghost) { this.explode(wh.point.clone(), 3.0, p.damage * 0.65 * p.dmgBoost, { self: 10, small: true, source: 'arrow' }); this.scene.remove(p.mesh); }
       else this.stuck.push({ mesh: p.mesh, t: 12 });
       return true;
     }
@@ -1111,6 +1138,7 @@ export class Game {
   }
 
   meleeAttack() {
+    if (this.versus.on) return this.versus.melee();
     const cam = this.camera;
     const fwd = cam.getWorldDirection(_v1).setY(0).normalize();
     const P = this.player.pos;
@@ -1148,6 +1176,7 @@ export class Game {
    */
   explode(pos, radius, damage, { self = 0, small = false, source = 'explosion', owner, hurtAll = false } = {}) {
     const co = this.coop;
+    if (this.versus.on && owner === undefined) this.versus.splash(pos, radius, damage, source);
     if (co.client && owner === undefined) {
       // our own explosion: show it and hurt ourselves here, the host damages the zombies
       this.explodeFx(pos, radius, small, self);
@@ -1302,6 +1331,7 @@ export class Game {
   }
 
   onPlayerDeath() {
+    if (this.versus.on) return this.versus.onLocalDeath();
     this.audio.groan(this.player.pos, 0.6, 2);
     if (this.coop.active) {
       // co-op: watch the others; back in the fight when the wave is cleared
@@ -1326,6 +1356,7 @@ export class Game {
     again.style.display = this.coop.client ? 'none' : '';
     again.textContent = this.coop.host ? 'PLAY AGAIN (EVERYONE)' : 'PLAY AGAIN';
     $('gameover').querySelector('h2').textContent = this.coop.active ? 'SQUAD WIPED' : 'YOU DIED';
+    $('gameover').querySelector('h2').className = 'red';
     const s = this.stats;
     const acc = s.shots ? Math.round((s.hits / s.shots) * 100) : 0;
     if (this.wave > this.best.wave || (this.wave === this.best.wave && this.score > this.best.score)) {
@@ -1358,6 +1389,7 @@ export class Game {
     mesh.castShadow = true;
     this.scene.add(mesh);
     this.projectiles.push({ type: 'frag', mesh, pos, vel, fuse: 1.9 });
+    this.versus.shareProj('frag', pos, vel, { f: 1.9 });
     this.audio.whoosh();
   }
 
@@ -1366,7 +1398,9 @@ export class Game {
     mesh.scale.set(0.8, 0.8, 1.6);
     this.scene.add(mesh);
     const dmg = s.damage * (this.powerups.rage > 0 ? 2 : 1);
-    this.projectiles.push({ type: 'gl', mesh, pos: pos.clone(), vel: dir.clone().multiplyScalar(42).add(_v1.set(0, 1.5, 0)), fuse: 6, damage: dmg, radius: s.radius, travelled: 0 });
+    const vel = dir.clone().multiplyScalar(42).add(_v1.set(0, 1.5, 0));
+    this.projectiles.push({ type: 'gl', mesh, pos: pos.clone(), vel, fuse: 6, damage: dmg, radius: s.radius, travelled: 0 });
+    this.versus.shareProj('gl', pos, vel);
   }
 
   updateProjectiles(dt) {
@@ -1384,7 +1418,7 @@ export class Game {
       const wh = this.world.raycast(p.pos, dir, step + 0.07);
       if (p.type === 'gl') {
         p.travelled += step;
-        const zh = this.zombies.raycast(p.pos, dir, step + 0.3, this._hits);
+        const zh = p.ghost ? [] : this.versus.on ? this.versus.raycast(p.pos, dir, step + 0.3) : this.zombies.raycast(p.pos, dir, step + 0.3, this._hits);
         if (zh.length) { p.pos.addScaledVector(dir, zh[0].t); boom = true; }
         else if (wh) { p.pos.copy(wh.point).addScaledVector(wh.normal, 0.1); boom = true; }
         else p.pos.addScaledVector(dir, step);
@@ -1405,7 +1439,8 @@ export class Game {
       if (p.type === 'gl') p.mesh.lookAt(_v2.copy(p.pos).add(p.vel));
       else p.mesh.rotation.x += dt * 10;
       if (boom) {
-        if (p.type === 'gl') this.explode(p.pos.clone(), p.radius, p.damage, { self: p.travelled < 6 ? 30 : 20, source: 'gl' });
+        if (p.ghost) { /* someone else's: their blast arrives over the network */ }
+        else if (p.type === 'gl') this.explode(p.pos.clone(), p.radius, p.damage, { self: p.travelled < 6 ? 30 : 20, source: 'gl' });
         else this.explode(p.pos.clone(), 6.5, 320 * (this.powerups.rage > 0 ? 2 : 1), { self: 40, source: 'frag' });
         this.scene.remove(p.mesh);
         this.projectiles.splice(i, 1);
@@ -1528,6 +1563,7 @@ export class Game {
     if (p.dead) { m.mode = 'over'; return m; }
     if (this.paused) m.duck = 0.35;
     else if (this.shopOpen) m.duck = 0.7;
+    if (this.versus.on) { m.mode = 'wave'; m.intensity = p.health < 35 ? 0.5 : 0.3; return m; }
     if (this.phase !== 'wave') { m.mode = 'calm'; return m; }
     let near = 0, boss = false;
     for (const z of this.zombies.alive) {
@@ -1552,19 +1588,21 @@ export class Game {
     } else this.unlockedT = 0;
     if (this.paused) p.update(dt, IDLE_INPUT, 1, 0);
     else if (!this.shopOpen) {
-      p.update(dt, this.input, this.weapons.cur ? this.weapons.cur.stats.move : 1, this.weapons.adsEase);
+      // versus: frozen at the spawn before a round (mouse look only)
+      p.update(dt, this.versus.frozen ? this.versus.frozenInput(this.input) : this.input, this.weapons.cur ? this.weapons.cur.stats.move : 1, this.weapons.adsEase);
       this.weapons.update(dt);
-      if (this.input.actHit('grenade')) this.throwGrenade();
+      if (this.input.actHit('grenade') && !this.versus.holdFire) this.throwGrenade();
     }
     this.coop.update(dt);
+    if (this.versus.on) this.versus.update(dt);
     this.navT -= dt;
-    if (this.navT <= 0) {
+    if (this.navT <= 0 && !this.versus.on) {
       this.world.updateNav(this.targets());
       this.navT = 0.25;
     }
     this.zombies.update(dt);
     this.traps.update(dt);
-    if (!this.coop.client && this.targets().some((t) => !t.dead)) this.updateDirector(dt);
+    if (!this.coop.client && !this.versus.on && this.targets().some((t) => !t.dead)) this.updateDirector(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
 

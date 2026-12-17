@@ -32,6 +32,7 @@
         <div class="scorebox">SCORE <b id="score">0</b></div>
         <div id="powerups"></div>
       </div>
+      <div id="vsbar"></div>
       <div id="killfeed"></div>
       <div id="combo"></div>
       <div id="bossbar"><div id="bossname">ABOMINATION</div><div class="track"><div id="bossfill"></div></div></div>
@@ -87,7 +88,7 @@
       <p class="tag">Arcade zombie survival. Hold the block. Kill the horde.</p>
       <div class="menu-buttons">
         <button class="big" data-ui="play">PLAY</button>
-        <button data-ui="coop">CO-OP</button>
+        <button data-ui="coop">MULTIPLAYER</button>
         <button data-ui="records">Records</button>
         <button data-ui="controls">Controls</button>
         <button data-ui="settings">Settings</button>
@@ -169,15 +170,24 @@
     </div>
 
     <div id="coop" class="screen hidden dim">
-      <h2>CO-OP</h2>
-      <p class="coop-note">Up to 4 players, no server: you swap codes by hand (Discord, WhatsApp…). Each player keeps their own cash.</p>
+      <h2>MULTIPLAYER</h2>
+      <p class="coop-note">Up to 4 players, no server: you swap codes by hand (Discord, WhatsApp…). Co-op against the zombies, or versus: 1v1, 2v2, no zombies, every weapon free.</p>
       <label class="coop-name">Your name <input id="coop-name" maxlength="14" placeholder="Player" spellcheck="false" /></label>
       <div id="coop-choose" class="menu-buttons row">
         <button class="big" data-ui="coop-host">HOST A GAME</button>
         <button class="big" data-ui="coop-join">JOIN A GAME</button>
       </div>
       <div id="coop-hostbox" class="coopbox hidden">
-        <label>Map <select id="coop-map"></select></label>
+        <div class="row2">
+          <label>Map <select id="coop-map"></select></label>
+          <label>Mode
+            <select id="coop-mode">
+              <option value="coop">Co-op vs zombies</option>
+              <option value="rounds">Versus · rounds (no respawn, first to 5)</option>
+              <option value="dm">Versus · deathmatch (respawn, kill goal)</option>
+            </select>
+          </label>
+        </div>
         <div class="step"><b>1</b> <button id="coop-invite" data-ui="coop-invite">Create an invite code</button></div>
         <div class="codeline"><textarea id="coop-invcode" readonly placeholder="The invite code shows up here"></textarea><button data-ui="coop-copy-inv">Copy</button></div>
         <div class="step"><b>2</b> Paste the reply your friend sends back</div>

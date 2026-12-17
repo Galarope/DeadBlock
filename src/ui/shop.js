@@ -55,6 +55,7 @@ export class Shop {
   open(tab) {
     this.isOpen = true;
     if (tab) this.tab = tab;
+    if (this.g.versus.on && (this.tab === 'traps' || this.tab === 'supplies')) this.tab = 'weapons';
     if (!this.g.weapons.owned[this.smithId]) this.smithId = this.g.weapons.currentId;
     this.root.classList.remove('hidden');
     this.render();
@@ -67,6 +68,7 @@ export class Shop {
   }
 
   buy(price) {
+    if (this.g.versus.on) { this.g.audio.buy(); return true; } // versus: everything is free
     if (this.g.cash < price) {
       this.g.audio.error();
       this.flashCash();
@@ -123,7 +125,7 @@ export class Shop {
       case 'att': {
         const [slot, att] = id.split(':');
         const w = wc.owned[this.smithId];
-        if (!w) break;
+        if (!w || (g.versus.on && slot === 'ammo')) break;
         if (w.ownedAtt.has(slot + ':' + att)) {
           wc.setAttachment(this.smithId, slot, att);
         } else if (this.buy(ATTACHMENTS[slot][att].price)) {
@@ -217,12 +219,13 @@ export class Shop {
     if (!attKey) { box.innerHTML = barsHTML(w.stats); return; }
     const [slot, att] = attKey.split(':');
     const lo = { ...w.loadout, [slot]: att };
-    box.innerHTML = barsHTML(w.stats, computeStats(this.smithId, lo, this.g.player.perks, masteryBonus(this.smithId)));
+    box.innerHTML = barsHTML(w.stats, computeStats(this.smithId, lo, this.g.player.perks, this.g.weapons.mastery(this.smithId)));
   }
 
   /** Line under the cash: which wave comes next (and who is ready in co-op). */
   waveText() {
     const g = this.g;
+    if (g.versus.on) return g.versus.shopText();
     if (g.phase !== 'intermission') return '';
     return `Wave ${g.wave + 1} starts when ${g.coop.active ? 'everyone is' : 'you are'} ready` + (g.coop.active ? g.coop.readyText() : '');
   }
@@ -253,7 +256,7 @@ export class Shop {
         const full = own.reserve >= own.stats.reserve || wc.isInfinite(id);
         actions = `<button data-act="equip" data-id="${id}" ${wc.currentId === id ? 'disabled' : ''}>${wc.currentId === id ? 'Equipped' : 'Equip'}</button>
           <button data-act="smith" data-id="${id}">Customize</button>
-          <button data-act="ammo" data-id="${id}" ${full ? 'disabled' : ''} class="${g.cash < ap && !full ? 'poor' : ''}">${full ? 'Ammo full' : 'Ammo $' + ap}</button>`;
+          ${g.versus.on ? '' : `<button data-act="ammo" data-id="${id}" ${full ? 'disabled' : ''} class="${g.cash < ap && !full ? 'poor' : ''}">${full ? 'Ammo full' : 'Ammo $' + ap}</button>`}`;
       } else {
         actions = `<button class="buy ${g.cash < W.price ? 'poor' : ''}" data-act="buyw" data-id="${id}">Buy $${W.price.toLocaleString()}</button>`;
       }
@@ -275,11 +278,12 @@ export class Shop {
     const slots = SLOTS.map((slot) => {
       const opts = W.slots[slot];
       if (!opts || opts.length < 2) return '';
+      if (g.versus.on && slot === 'ammo') return ''; // versus: standard rounds only
       return `<div class="slotgrp"><h4>${SLOT_NAMES[slot]}</h4><div class="opts">${opts.map((att) => {
         const A = ATTACHMENTS[slot][att];
         const owned = w.ownedAtt.has(slot + ':' + att);
         const eq = w.loadout[slot] === att;
-        const tag = eq ? 'EQUIPPED' : owned ? 'OWNED' : A.price ? '$' + A.price.toLocaleString() : 'FREE';
+        const tag = eq ? 'EQUIPPED' : owned ? 'OWNED' : A.price && !g.versus.on ? '$' + A.price.toLocaleString() : 'FREE';
         return `<button class="opt ${eq ? 'eq' : ''} ${!owned && g.cash < A.price ? 'poor' : ''}" data-act="att" data-id="${slot}:${att}" data-att="${slot}:${att}" title="${A.desc}">
           <span class="oname">${A.name}</span><span class="otag">${tag}</span><span class="odesc">${A.desc}</span></button>`;
       }).join('')}</div></div>`;
@@ -290,7 +294,7 @@ export class Shop {
       const locked = S.prestige && mast.prestige < S.prestige;
       const owned = w.ownedAtt.has('skin:' + sk) || (S.prestige && !locked);
       const eq = (w.loadout.skin || 'default') === sk;
-      const tag = eq ? 'EQUIPPED' : locked ? '★'.repeat(S.prestige) + ' PRESTIGE' : owned ? 'OWNED' : '$' + S.price.toLocaleString();
+      const tag = eq ? 'EQUIPPED' : locked ? '★'.repeat(S.prestige) + ' PRESTIGE' : owned ? 'OWNED' : g.versus.on ? 'FREE' : '$' + S.price.toLocaleString();
       return `<button class="skopt ${eq ? 'eq' : ''} ${S.prestige ? 'pres' : ''} ${locked ? 'locked' : ''} ${!owned && g.cash < S.price ? 'poor' : ''}" data-act="skin" data-id="${sk}" data-skin="${sk}">
         <span class="sw" style="background:${skinSwatch(sk)}"></span><span class="oname">${S.name}</span><span class="otag">${tag}</span></button>`;
     }).join('')}</div></div>`;
@@ -303,7 +307,7 @@ export class Shop {
       this.startPreview($('pv-wrap'));
     }
     $('smith-list').innerHTML = list;
-    $('smith-name').innerHTML = `${W.name}<em>${KIND[id]}</em>` + this.masteryHTML(id);
+    $('smith-name').innerHTML = `${W.name}<em>${KIND[id]}</em>` + (g.versus.on ? '' : this.masteryHTML(id));
     $('smith-stats').innerHTML = barsHTML(w.stats);
     $('smith-slots').innerHTML = slots + skins;
     this.updatePreviewModel();
