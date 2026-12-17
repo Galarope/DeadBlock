@@ -450,6 +450,7 @@ export class WeaponController {
     if (Math.random() < 0.5 && !s.tesla) g.effects.muzzleSmoke(_mz);
     if (!s.projectile && !s.pump && !s.revolver && !s.tesla) g.ejectShell(_mz, _right);
     g.audio.shot(s.sound, s.suppressed);
+    g.coop.shot(s, !s.projectile && !s.tesla ? g.lastShotEnd : null);
     if (s.pump || s.bolt) {
       this.pumpT = 0;
       g.audio.pump(s.bolt ? 0.3 : 0.18);

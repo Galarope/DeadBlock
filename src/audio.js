@@ -326,12 +326,12 @@ export class AudioSys {
     return src;
   }
 
-  shot(kind, suppressed = false) {
+  shot(kind, suppressed = false, pos = null) {
     if (!this.ok) return;
-    if (kind === 'tesla') return this.zap();
+    if (kind === 'tesla') return this.zap(pos);
     const p = SHOT[kind] || SHOT.rifle;
     const buf = this.shotBuffer(SHOT[kind] ? kind : 'rifle', suppressed);
-    this.playBuffer(buf, p.vol * (suppressed ? 0.55 : 1) * rand(0.92, 1.05), null, suppressed ? 0.05 : 0.16, rand(0.96, 1.04));
+    this.playBuffer(buf, p.vol * (suppressed ? 0.55 : 1) * rand(0.92, 1.05), pos, suppressed ? 0.05 : 0.16, rand(0.96, 1.04));
   }
 
   /** Sentry turret burst (positional). */
@@ -370,8 +370,8 @@ export class AudioSys {
   }
 
   /** Low thud: a magazine landing or a palm slap. */
-  thud(t, vol = 0.4, freq = 140) {
-    const d = this.out(vol);
+  thud(t, vol = 0.4, freq = 140, pos = null) {
+    const d = this.out(vol, pos);
     this.noise1({ t, dur: 0.07, type: 'lowpass', freq: 600, vol: 0.9, dest: d });
     this.tone({ t, dur: 0.08, freq, freqEnd: freq * 0.6, vol: 0.5, dest: d });
   }

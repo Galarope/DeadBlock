@@ -339,6 +339,23 @@ export class World {
     this.nav = new NavGrid(MAP_MIN, MAP_MAX, 1);
     this.time = 0;
 
+    // the layout is built from a fixed random sequence per map, so co-op players get the same one
+    const realRandom = Math.random;
+    let seed = [...this.mapId].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 2654435761), 1779033703) >>> 0;
+    Math.random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    try {
+      this.build();
+    } finally {
+      Math.random = realRandom;
+    }
+  }
+
+  build() {
     this.makeMaterials();
     this.buildLights();
     this.buildSky();
@@ -1183,15 +1200,26 @@ export class World {
     return null;
   }
 
-  /** Recompute the chase flow field around the player (on the player's floor). */
-  updateNav(P) {
-    const f = this.floorOf(P.y);
-    const L = this.linkAt(P.x, P.z);
-    this.playerFloor = f;
-    this.playerLink = L;
-    let x = P.x, z = P.z;
-    if (L) { const e = L.ends[0].f === f ? L.ends[0] : L.ends[1]; x = e.x; z = e.z; }
-    this.floors[f].nav.compute(x, z);
+  /**
+   * Recompute the chase flow fields around the players. Each target gets its floor and escalator
+   * (target.floor, target.link); every floor with players gets one field seeded at all of them,
+   * so zombies flow toward the nearest one.
+   */
+  updateNav(targets) {
+    const seeds = this.floors.map(() => []);
+    for (const t of targets) {
+      const P = t.pos;
+      const f = this.floorOf(P.y);
+      const L = this.linkAt(P.x, P.z);
+      t.floor = f;
+      t.link = L;
+      if (t.dead) continue;
+      let x = P.x, z = P.z;
+      if (L) { const e = L.ends[0].f === f ? L.ends[0] : L.ends[1]; x = e.x; z = e.z; }
+      seeds[f].push([x, z]);
+    }
+    if (targets[0]) { this.playerFloor = targets[0].floor; this.playerLink = targets[0].link; }
+    seeds.forEach((s, f) => { if (s.length) this.floors[f].nav.compute(s[0][0], s[0][1], this.floors[f].nav.dist, s.slice(1)); });
   }
 
   /** Static fields toward the links of every floor. */

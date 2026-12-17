@@ -85,6 +85,17 @@ export class Player {
     }
   }
 
+  /** Back on your feet (co-op: after the wave your squad cleared). */
+  respawn(pos) {
+    if (pos) this.pos.copy(pos);
+    this.vel.set(0, 0, 0);
+    this.dead = false;
+    this.deathT = 0;
+    this.eye = EYE;
+    this.health = this.maxHealth;
+    this.lastHurt = -99;
+  }
+
   heal(amount) {
     this.health = Math.min(this.maxHealth, this.health + amount);
   }

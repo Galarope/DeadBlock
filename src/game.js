@@ -25,7 +25,8 @@ import { initGunMaterials } from './weapons/gunModel.js';
 import { HUD } from './ui/hud.js';
 import { Shop } from './ui/shop.js';
 import { rand, clamp, pick, makeCanvas, canvasTexture, radialTexture } from './util.js';
-import { WAVE_MODS, LIVE_EVENTS, noMods, rollMods } from './events.js';
+import { WAVE_MODS, LIVE_EVENTS, noMods, rollMods, modsFrom } from './events.js';
+import { Coop } from './net/coop.js';
 
 const $ = (id) => document.getElementById(id);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
@@ -71,6 +72,9 @@ const PICKUPS = {
   rage: { label: 'DOUBLE DAMAGE', color: '#ff3a3a', icon: '2X' },
   bottomless: { label: 'BOTTOMLESS MAG', color: '#3ac8ff', icon: '∞' },
 };
+
+/** Stands in for the keyboard and mouse while a co-op player sits in the pause menu. */
+const IDLE_INPUT = { mouse: { dx: 0, dy: 0 }, act: () => false, actHit: () => false, hit: () => false };
 
 export class Game {
   constructor() {
@@ -130,6 +134,7 @@ export class Game {
     this.weapons = new WeaponController(this);
     this.weapons.reset();
     this.shop = new Shop(this);
+    this.coop = new Coop(this);
     this.setupExtras();
     this.applyQuality();
     this.onResize();
@@ -350,7 +355,8 @@ export class Game {
       this.audio.init();
       this.audio.uiClick();
       const a = t.dataset.ui;
-      if (a === 'play') this.showMapSelect();
+      if (a.startsWith('coop')) this.coop.ui(a);
+      else if (a === 'play') this.showMapSelect();
       else if (a === 'map') this.startGame(t.dataset.map);
       else if (a === 'mapback') this.showMenu();
       else if (a === 'resume') this.resume();
@@ -361,7 +367,7 @@ export class Game {
       else if (a === 'bind') this.startRebind(t.dataset.act, +t.dataset.slot);
       else if (a === 'records') { this.renderRecords(); this.openPanel('records'); }
       else if (a === 'back') { this.stopRebind(); this.closePanel(); }
-      else if (a === 'again') this.startGame();
+      else if (a === 'again') { if (this.coop.host) this.coop.restart(); else if (!this.coop.client) this.startGame(); }
       else if (a === 'menu') this.quitToMenu();
     });
     const sens = $('set-sens'), fov = $('set-fov'), vol = $('set-vol'), q = $('set-quality');
@@ -419,7 +425,7 @@ export class Game {
       } else if (code === 'Escape' && this.shopOpen) this.closeShop();
       else if (isBound('nextWave', code) && this.phase === 'intermission') {
         if (this.shopOpen) this.closeShop(true);
-        else this.startWave();
+        else this.requestWave();
       }
     };
   }
@@ -524,6 +530,7 @@ export class Game {
   showMenu() {
     this.state = 'menu';
     $('mapsel').classList.add('hidden');
+    $('coop').classList.add('hidden');
     $('menu').classList.remove('hidden');
     $('pause').classList.add('hidden');
     $('gameover').classList.add('hidden');
@@ -575,8 +582,10 @@ export class Game {
   }
 
   pause() {
+    if (this.paused) return;
     this.paused = true;
     this.input.releaseAll();
+    $('pause-coop').classList.toggle('hidden', !this.coop.active);
     $('pause').classList.remove('hidden');
   }
 
@@ -588,6 +597,7 @@ export class Game {
   }
 
   quitToMenu() {
+    this.coop.leave();
     this.paused = false;
     this.shopOpen = false;
     this.shop.close();
@@ -615,7 +625,13 @@ export class Game {
     this.shopOpen = false;
     this.shop.close();
     this.input.lock();
-    if (startWave && this.phase === 'intermission') this.startWave();
+    if (startWave && this.phase === 'intermission') this.requestWave();
+  }
+
+  /** Next-wave key: starts it alone, or marks this player ready in co-op. */
+  requestWave() {
+    if (this.coop.active) this.coop.setReady();
+    else this.startWave();
   }
 
   // ---------------------------------------------------------------- game flow
@@ -640,7 +656,12 @@ export class Game {
     this.state = 'play';
     this.paused = false;
     this.phase = 'intermission';
-    this.intermissionT = 12;
+    this.intermissionT = this.coop.active ? 30 : 12;
+    this.remainingNet = 0;
+    this.pickupSeq = 0;
+    this.zombies.puppet = this.coop.client;
+    this.zombies.nidSeq = 0;
+    this.coop.onNewGame();
     this.hud.show(true);
     this.hud.banner(this.world.def.name.toUpperCase(), (this.world.def.hold || 'Hold the block.') + ` Press ${actKey('armory')} to visit the armory before the first wave.`, 4.5, 'title');
   }
@@ -667,7 +688,8 @@ export class Game {
     this.wave++;
     this.phase = 'wave';
     this.setMods(rollMods(this.wave));
-    this.toSpawn = Math.round(this.waveSize(this.wave) * this.mods.count);
+    // bigger hordes with more players
+    this.toSpawn = Math.round(this.waveSize(this.wave) * this.mods.count * (1 + 0.55 * (this.coop.playerCount() - 1)));
     this.liveT = rand(28, 45);
     this.spawnT = 1.2;
     this.bossPending = this.wave % 5 === 0;
@@ -678,9 +700,24 @@ export class Game {
     if (this.mods.list.length) sub += '  ·  ' + this.mods.list.map((k) => WAVE_MODS[k].name).join(' + ');
     this.hud.banner('WAVE ' + this.wave, sub, 3.5, 'wave');
     for (const k of this.mods.list) this.hud.feed(`${WAVE_MODS[k].name}: ${WAVE_MODS[k].desc}`, WAVE_MODS[k].good ? 'buy' : 'warn');
+    if (this.shopOpen) this.closeShop();
+    this.coop.emit({ t: 'wave', n: this.wave, mods: this.mods.list, sub });
+  }
+
+  /** Co-op client: the host started a wave. */
+  netWave(m) {
+    this.wave = m.n;
+    this.phase = 'wave';
+    this.setMods(modsFrom(m.mods));
+    this.world.resetBarrels();
+    this.audio.waveStart();
+    this.hud.banner('WAVE ' + this.wave, m.sub, 3.5, 'wave');
+    for (const k of this.mods.list) this.hud.feed(`${WAVE_MODS[k].name}: ${WAVE_MODS[k].desc}`, WAVE_MODS[k].good ? 'buy' : 'warn');
+    if (this.shopOpen) this.closeShop();
   }
 
   zombiesRemaining() {
+    if (this.coop.client) return this.remainingNet;
     return this.toSpawn + this.zombies.count + (this.bossPending ? 1 : 0);
   }
 
@@ -691,12 +728,13 @@ export class Game {
     this.effects.setFog(col, dens);
   }
 
-  waveCleared() {
+  waveCleared(bonus = 250 + this.wave * 75) {
+    this.coop.emit({ t: 'clear', n: this.wave, b: bonus });
     this.phase = 'intermission';
     this.setMods(noMods());
     this.powerups.bloodlust = 0;
-    this.intermissionT = 30;
-    const bonus = 250 + this.wave * 75;
+    this.intermissionT = this.coop.active ? 40 : 30;
+    if (this.player.dead) this.player.respawn();
     this.cash += bonus;
     this.stats.earned += bonus;
     this.player.health = this.player.maxHealth; // back to full health for the break
@@ -728,7 +766,8 @@ export class Game {
   }
 
   chooseSpawn() {
-    const P = this.player.pos;
+    const alive = this.targets().filter((t) => !t.dead);
+    const P = (alive.length ? pick(alive) : this.targets()[0]).pos;
     const far = this.world.spawnPoints.filter((s) => s.distanceTo(P) > 30);
     const list = far.length ? far : this.world.spawnPoints;
     // prefer points that are not too far either (keeps packs coming)
@@ -738,7 +777,7 @@ export class Game {
 
   updateDirector(dt) {
     if (this.phase === 'intermission') {
-      if (!this.shopOpen) this.intermissionT -= dt;
+      if (!this.shopOpen || this.coop.active) this.intermissionT -= dt;
       if (this.intermissionT <= 0) {
         if (this.shopOpen) this.closeShop();
         this.startWave();
@@ -772,10 +811,10 @@ export class Game {
       const idx = Math.floor(n / 5) - 1;
       const type = BOSS_TYPES[idx % BOSS_TYPES.length];
       const T = ZTYPES[type];
-      this.zombies.spawn(type, sp, { hpScale: 1 + (n / 5 - 1) * 0.6, speedScale: 1, dmgScale: 1 + (n - 1) * 0.04 });
+      this.zombies.spawn(type, sp, { hpScale: (1 + (n / 5 - 1) * 0.6) * (1 + 0.6 * (this.coop.playerCount() - 1)), speedScale: 1, dmgScale: 1 + (n - 1) * 0.04 });
       const tips = { boss: 'Bring it down!', butcher: 'It charges. Sidestep and let it hit the walls!', queen: 'She summons ghouls. Kill her fast!', titan: 'Toxic aura. Keep your distance!' };
-      this.hud.banner(T.name.toUpperCase(), tips[type], 3.2, 'boss');
-      this.audio.roar(sp, T.pitch);
+      this.bannerAll(T.name.toUpperCase(), tips[type], 3.2, 'boss');
+      this.sfxAll('roar', sp, T.pitch);
     }
     if (this.toSpawn <= 0 && !this.bossPending && this.zombies.count === 0) this.waveCleared();
   }
@@ -836,6 +875,7 @@ export class Game {
     }
     if (opts.first && hitSomething) this.stats.hits++;
     if (opts.tracer && opts.muzzle) this.effects.tracer(opts.muzzle, end, s.tracer, s.pellets > 1 ? 0.009 : 0.015);
+    if (opts.first) (this.lastShotEnd ||= new THREE.Vector3()).copy(end);
     // Ricochet Rounds: bounce once to the nearest other zombie at half damage
     const bounces = opts.ricochet ?? (this.player.perks.ricochet | 0);
     if (firstZ && bounces > 0 && (s.pellets <= 1 || Math.random() < 0.34)) {
@@ -859,10 +899,47 @@ export class Game {
     const perks = this.player.perks;
     let crit = false;
     if (perks.crit && Math.random() < 0.08 * perks.crit) { dmg *= 3; crit = true; }
+    if (this.coop.client) {
+      // the host owns the zombies: send the hit, show the flinch right away
+      this.coop.sendHit(z, dmg, opts);
+      this.zombies.flinch(z, dmg, opts.dir, opts.part);
+      return { killed: false, dmg, crit };
+    }
     if (this.powerups.oneshot > 0) dmg = z.T.boss ? dmg * 3 : Math.max(dmg, z.hp + 1);
     if (perks.cryo) this.zombies.slow(z, 0.8 + 0.7 * perks.cryo, 0.75);
-    const killed = this.zombies.damage(z, dmg, opts);
+    const killed = this.zombies.damage(z, dmg, { ...opts, owner: this.coop.myId });
     return { killed, dmg, crit };
+  }
+
+  /** Hurt a player: the local one directly, another one over the network. */
+  damageTarget(t, amount, from, { shake = 0, push = null } = {}) {
+    if (!t || t.dead) return;
+    if (!t.local) { this.coop.hurt(t.id, amount, from, shake, push); return; }
+    this.damagePlayer(amount, from);
+    if (shake) this.player.addShake(shake);
+    if (push) { const v = this.player.vel; v.x += push[0]; v.y = push[1]; v.z += push[2]; }
+  }
+
+  /** Everyone the zombies can go after: the local player, plus the other players in co-op. */
+  targets() {
+    const t = this._localTarget || (this._localTarget = { id: 0, local: true, pos: null, vel: null, dead: false, floor: 0, link: null });
+    t.id = this.coop.myId;
+    t.pos = this.player.pos;
+    t.vel = this.player.vel;
+    t.dead = this.player.dead;
+    const list = this._targets || (this._targets = []);
+    list.length = 0;
+    list.push(t);
+    if (this.coop.host) this.coop.addTargets(list);
+    return list;
+  }
+
+  // messages every player sees (sent along in co-op)
+  feedAll(text, cls) { this.hud.feed(text, cls); this.coop.emit({ t: 'feed', x: text, c: cls }); }
+  bannerAll(text, sub, dur, cls) { this.hud.banner(text, sub, dur, cls); this.coop.emit({ t: 'banner', x: text, s: sub, d: dur, c: cls }); }
+  sfxAll(kind, pos, a) {
+    this.audio[kind]?.(pos, a);
+    this.coop.emit({ t: 'sfx', k: kind, p: pos ? [pos.x, pos.y, pos.z] : 0, a });
   }
 
   /** Stormcaller: an arc that jumps between nearby zombies. */
@@ -908,7 +985,7 @@ export class Game {
     for (const z of chain) {
       const p = z.hips.clone().lerp(z.neck, 0.5);
       pts.push(p);
-      const r = this.hitZombie(z, dmg, { part: 'body', dir: fwd.clone(), point: p, source: 'tesla' });
+      const r = this.hitZombie(z, dmg, { part: 'body', dir: fwd.clone(), point: p, source: 'tesla', stagger: 0.45 });
       if (!z.T.noFlinch) z.stagger = Math.max(z.stagger, 0.45);
       this.hud.damageNumber(p, r.dmg, false, r.killed, r.crit);
       this.effects.impact(p, _v2.set(0, 1, 0), true);
@@ -987,8 +1064,10 @@ export class Game {
   /** Mid-wave random events. */
   triggerLive(id, scales) {
     const E = LIVE_EVENTS[id];
-    const P = this.player.pos;
+    const alive = this.targets().filter((t) => !t.dead);
+    const P = (alive.length ? pick(alive) : this.targets()[0]).pos;
     if (E.dur) this.powerups[id] = E.dur;
+    this.coop.emit({ t: 'live', id });
     if (id === 'airdrop') {
       let spot = null;
       for (let i = 0; i < 20 && !spot; i++) {
@@ -1002,8 +1081,8 @@ export class Game {
       this.spawnPickup(spot, 'ammo');
       this.spawnPickup(_v1.copy(spot).add(_v2.set(1.1, 0, 0.4)), pick(['health', 'rage', 'bottomless']));
       this.spawnPickup(_v1.copy(spot).add(_v2.set(-0.9, 0, 0.7)), pick(['health', 'rage', 'bottomless']));
-      this.flares.push({ pos: spot.clone().setY(spot.y + 0.6), t: 8 });
-      this.effects.flash(_v1.copy(spot).setY(spot.y + 2), 0x60ff80, 80, 0.6, 20);
+      this.addFlare(spot);
+      this.coop.emit({ t: 'flare', p: spot.toArray() });
     } else if (id === 'ambush') {
       const pts = this.world.spawnPoints.filter((p) => p.distanceTo(P) > 16).sort((a, b) => a.distanceTo(P) - b.distanceTo(P));
       const sp = pts[0] || this.chooseSpawn();
@@ -1012,6 +1091,20 @@ export class Game {
       }
       this.audio.groan(sp, 0.8, 2);
     }
+    this.hud.banner(E.name, E.desc, 2.6, 'event' + (E.good ? ' good' : ''));
+    this.audio.eventCue(!!E.good);
+  }
+
+  addFlare(spot) {
+    this.flares.push({ pos: spot.clone().setY(spot.y + 0.6), t: 8 });
+    this.effects.flash(_v1.copy(spot).setY(spot.y + 2), 0x60ff80, 80, 0.6, 20);
+  }
+
+  /** Co-op client: a mid-wave event the host rolled. */
+  netLive(id) {
+    const E = LIVE_EVENTS[id];
+    if (!E) return;
+    if (E.dur) this.powerups[id] = E.dur;
     this.hud.banner(E.name, E.desc, 2.6, 'event' + (E.good ? ' good' : ''));
     this.audio.eventCue(!!E.good);
   }
@@ -1028,7 +1121,7 @@ export class Game {
     const dmgBoost = this.powerups.rage > 0 ? 2 : 1;
     for (const { z } of targets) {
       const dir = _v2.set(z.pos.x - P.x, 0, z.pos.z - P.z).normalize();
-      const hr = this.hitZombie(z, 150 * dmgBoost, { part: 'body', dir: dir.clone(), source: 'melee' });
+      const hr = this.hitZombie(z, 150 * dmgBoost, { part: 'body', dir: dir.clone(), source: 'melee', stagger: z.T.noFlinch ? 0.1 : 0.6, push: z.T.noFlinch ? 0.1 : 0.7 });
       const killed = hr.killed;
       if (!killed) {
         z.stagger = z.T.noFlinch ? 0.1 : 0.6;
@@ -1048,7 +1141,21 @@ export class Game {
     this.player.takeDamage(amount, from);
   }
 
-  explode(pos, radius, damage, { self = 0, small = false, source = 'explosion' } = {}) {
+  /**
+   * owner: the player whose explosion it is (co-op kill credit); hurtAll: barrels and mines hurt
+   * every player in range, other explosions only their owner.
+   */
+  explode(pos, radius, damage, { self = 0, small = false, source = 'explosion', owner, hurtAll = false } = {}) {
+    const co = this.coop;
+    if (co.client && owner === undefined) {
+      // our own explosion: show it and hurt ourselves here, the host damages the zombies
+      this.explodeFx(pos, radius, small, self);
+      co.send({ t: 'boom', p: [pos.x, pos.y, pos.z], r: radius, d: damage, sm: small ? 1 : 0, src: source });
+      return;
+    }
+    if (owner === undefined) owner = co.myId;
+    const mine = owner === co.myId || hurtAll;
+    if (co.host) co.emit({ t: 'boom', p: [pos.x, pos.y, pos.z], r: radius, sm: small ? 1 : 0, self: hurtAll ? self : 0 }, false, hurtAll ? undefined : owner);
     this.effects.explosion(pos, small ? radius * 0.6 : radius, 0xff8a30, small);
     this.traps.onExplosion(pos, radius);
     this.audio.explosion(pos, small ? 0.45 : 1);
@@ -1060,7 +1167,7 @@ export class Game {
       if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
       dir.normalize();
       const dmg = damage * f;
-      const killed = this.zombies.damage(z, dmg, { part: 'body', dir, explosive: true, source });
+      const killed = this.zombies.damage(z, dmg, { part: 'body', dir, explosive: true, source, owner });
       if (!small) this.hud.damageNumber(z.headC, dmg, false, killed);
       if (killed || !small) this.hud.hitmarker(killed, false);
     }
@@ -1071,12 +1178,24 @@ export class Game {
     }
     const P = this.player.pos;
     const dp = Math.hypot(P.x - pos.x, P.y + 1 - pos.y, P.z - pos.z);
-    if (self > 0 && dp < radius) this.damagePlayer(self * (1 - dp / radius) + 5, pos);
+    if (mine && self > 0 && dp < radius && !this.player.dead) this.damagePlayer(self * (1 - dp / radius) + 5, pos);
     this.player.addShake(clamp((small ? 0.3 : 1.2) - dp / (small ? 30 : 40), 0, 1));
   }
 
-  damageBarrel(b, amount) {
+  /** The look and feel of an explosion without its damage to zombies (co-op clients). */
+  explodeFx(pos, radius, small, self = 0) {
+    this.effects.explosion(pos, small ? radius * 0.6 : radius, 0xff8a30, small);
+    this.audio.explosion(pos, small ? 0.45 : 1);
+    const P = this.player.pos;
+    const dp = Math.hypot(P.x - pos.x, P.y + 1 - pos.y, P.z - pos.z);
+    if (self > 0 && dp < radius && !this.player.dead) this.damagePlayer(self * (1 - dp / radius) + 5, pos);
+    this.player.addShake(clamp((small ? 0.3 : 1.2) - dp / (small ? 30 : 40), 0, 1));
+  }
+
+  damageBarrel(b, amount, owner = this.coop.myId) {
     if (!b.alive) return;
+    if (this.coop.client) { this.coop.send({ t: 'barrel', i: this.world.barrels.indexOf(b), d: amount }); return; }
+    b.lastOwner = owner;
     b.hp -= amount;
     if (b.hp <= 0) this.explodeBarrel(b);
   }
@@ -1086,13 +1205,15 @@ export class Game {
     b.alive = false;
     b.obj.visible = false;
     const p = new THREE.Vector3(b.pos.x, b.pos.y - 0.1, b.pos.z);
-    this.explode(p, 6.5, 400, { self: 45, source: 'barrel' });
+    this.coop.emit({ t: 'brl', i: this.world.barrels.indexOf(b) });
+    this.explode(p, 6.5, 400, { self: 45, source: 'barrel', owner: b.lastOwner, hurtAll: true });
     this.tempFires.push({ pos: new THREE.Vector3(b.pos.x, b.pos.y - 0.5, b.pos.z), t: 5 });
   }
 
   bloaterExplode(z) {
     const p = z.hips.clone();
     const big = z.T.boss ? 2 : 1, R = 4.5 * big;
+    this.coop.emit({ t: 'gas', p: p.toArray(), b: big });
     this.effects.gasBurst(p, R);
     if (big > 1) { this.effects.gasBurst(p.clone().add(_v1.set(1.5, 0, 0)), R * 0.7); for (let i = 0; i < 6; i++) this.zombies.addPuddle(p.x + rand(-4, 4), p.z + rand(-4, 4), rand(1.5, 2.8), 9, 9, z.baseY); }
     this.audio.explosion(p, 0.7 * big);
@@ -1101,13 +1222,51 @@ export class Game {
       const d = o.pos.distanceTo(p);
       if (d < R) this.zombies.damage(o, 200 * big * (1 - d / (R + 0.5)), { part: 'body', dir: o.pos.clone().sub(p).setY(0).normalize(), explosive: true, source: 'gas' });
     }
+    this.gasHurt(p, big);
+  }
+
+  /** A bloater burst near the local player. Co-op clients get only this part (plus the look). */
+  gasHurt(p, big) {
+    const R = 4.5 * big;
     const dp = this.player.pos.distanceTo(p);
-    if (dp < R - 0.5) this.damagePlayer((28 * (1 - dp / (R - 0.5)) + 4) * big, p);
+    if (dp < R - 0.5 && !this.player.dead) this.damagePlayer((28 * (1 - dp / (R - 0.5)) + 4) * big, p);
     this.player.addShake(clamp(0.8 - dp / 25, 0, 1));
+  }
+
+  gasFx(p, big) {
+    const R = 4.5 * big;
+    this.effects.gasBurst(p, R);
+    if (big > 1) this.effects.gasBurst(p.clone().add(_v1.set(1.5, 0, 0)), R * 0.7);
+    this.audio.explosion(p, 0.7 * big);
+    this.audio.gore(p);
+    this.gasHurt(p, big);
   }
 
   onZombieKilled(z, opts) {
     const head = opts.part === 'head';
+    const owner = opts.owner ?? z.lastOwner ?? this.coop.myId;
+    let reward = z.T.reward + (head ? Math.round(z.T.reward * 0.5) : 0);
+    if (opts.source === 'melee') reward = Math.round(reward * 1.5);
+    reward = Math.round(reward * this.mods.cash);
+    const credit = { r: reward, h: head ? 1 : 0, b: z.T.boss ? 1 : 0, src: opts.source || '', bn: z.T.boss ? z.T.name : '' };
+    if (owner === this.coop.myId) this.creditKill(credit);
+    else this.coop.credit(owner, credit);
+    const perks = this.coop.perksOf(owner);
+    if (perks.chain && !z.T.boss && !z.T.explodes && Math.random() < 0.12 * perks.chain) this.chainQueue.push({ pos: z.hips.clone(), t: 0.15, owner });
+    if (z.T.boss) {
+      this.spawnPickup(z.pos, 'ammo');
+      this.spawnPickup(_v1.copy(z.pos).add(_v2.set(1.2, 0, 0)), 'rage');
+      this.spawnPickup(_v1.copy(z.pos).add(_v2.set(-1.2, 0, 0)), 'health');
+    } else {
+      const chance = ({ brute: 0.35, bloater: 0.12, spitter: 0.14, screamer: 0.2 }[z.type] ?? 0.045) * this.mods.drops * (1 + 0.6 * (perks.scavenger | 0));
+      if (Math.random() < chance) this.spawnPickup(z.pos);
+    }
+  }
+
+  /** A kill this player made: stats, combo, cash, mastery. c = { r: reward, h: head, b: boss, src, bn: boss name } */
+  creditKill(c) {
+    const head = !!c.h, opts = { source: c.src };
+    const z = { T: { boss: !!c.b, name: c.bn } };
     this.stats.kills++;
     if (head) this.stats.headshots++;
     lifeAdd('kills');
@@ -1127,40 +1286,45 @@ export class Game {
     else this.combo = 1;
     this.lastKillT = this.time;
     this.comboT = 2.5;
-    let reward = z.T.reward + (head ? Math.round(z.T.reward * 0.5) : 0);
-    if (opts.source === 'melee') reward = Math.round(reward * 1.5);
-    reward = Math.round(reward * this.mods.cash * (this.powerups.cashrush > 0 ? 2 : 1));
+    const reward = c.r * (this.powerups.cashrush > 0 ? 2 : 1);
     const perks = this.player.perks;
     if (perks.vampire && !this.player.dead) this.player.heal((head ? 7 : 3) * perks.vampire);
-    if (perks.chain && !z.T.boss && !z.T.explodes && Math.random() < 0.12 * perks.chain) this.chainQueue.push({ pos: z.hips.clone(), t: 0.15 });
+    if (this.coop.client && opts.source !== 'fire') this.hud.hitmarker(true, head);
     this.cash += reward;
     this.stats.earned += reward;
     this.score += reward * Math.min(10, this.combo);
     this.hud.cashPopup(reward, head ? 'HEADSHOT' : opts.source === 'melee' ? 'MELEE' : '');
     if (opts.source !== 'fire') this.audio.killConfirm();
-    if (z.T.boss) {
-      this.hud.banner(z.T.name.toUpperCase() + ' SLAIN', `+$${reward}`, 3, 'clear');
-      this.spawnPickup(z.pos, 'ammo');
-      this.spawnPickup(_v1.copy(z.pos).add(_v2.set(1.2, 0, 0)), 'rage');
-      this.spawnPickup(_v1.copy(z.pos).add(_v2.set(-1.2, 0, 0)), 'health');
-    } else {
-      const chance = ({ brute: 0.35, bloater: 0.12, spitter: 0.14, screamer: 0.2 }[z.type] ?? 0.045) * this.mods.drops * (1 + 0.6 * (perks.scavenger | 0));
-      if (Math.random() < chance) this.spawnPickup(z.pos);
-    }
+    if (z.T.boss) this.hud.banner(z.T.name.toUpperCase() + ' SLAIN', `+${reward}`, 3, 'clear');
     lifeMax('bestCombo', this.combo);
     if (this.combo === 5 || this.combo === 10 || this.combo === 20) this.hud.feed(`${this.combo}x KILL COMBO!`, 'combo');
   }
 
   onPlayerDeath() {
-    this.hud.banner('YOU DIED', `Wave ${this.wave} · ${this.stats.kills} kills`, 3, 'dead');
     this.audio.groan(this.player.pos, 0.6, 2);
+    if (this.coop.active) {
+      // co-op: watch the others; back in the fight when the wave is cleared
+      this.hud.banner('YOU DIED', 'Spectating · you come back when the wave is cleared', 4, 'dead');
+      this.coop.onLocalDeath();
+      return;
+    }
+    this.hud.banner('YOU DIED', `Wave ${this.wave} · ${this.stats.kills} kills`, 3, 'dead');
     this.deathTimer = 2.8;
   }
 
   gameOver() {
+    if (this.state === 'over') return;
     this.state = 'over';
     this.input.unlock();
     this.hud.show(false);
+    this.shopOpen = false;
+    this.shop.close();
+    $('pause').classList.add('hidden');
+    this.paused = false;
+    const again = document.querySelector('#gameover [data-ui="again"]');
+    again.style.display = this.coop.client ? 'none' : '';
+    again.textContent = this.coop.host ? 'PLAY AGAIN (EVERYONE)' : 'PLAY AGAIN';
+    $('gameover').querySelector('h2').textContent = this.coop.active ? 'SQUAD WIPED' : 'YOU DIED';
     const s = this.stats;
     const acc = s.shots ? Math.round((s.hits / s.shots) * 100) : 0;
     if (this.wave > this.best.wave || (this.wave === this.best.wave && this.score > this.best.score)) {
@@ -1253,11 +1417,28 @@ export class Game {
       const r = Math.random();
       type = r < 0.38 ? 'ammo' : r < 0.62 ? 'health' : r < 0.82 ? 'rage' : 'bottomless';
     }
-    const mesh = new THREE.Mesh(this.pickupGeo, this.pickupMats[type]);
     const gy = this.world.groundBelow(pos.x, pos.y + 0.3, pos.z) + 0.6;
-    mesh.position.set(pos.x, gy, pos.z);
+    const id = ++this.pickupSeq;
+    const t = 25 + 8 * (this.player.perks.scavenger | 0);
+    this.coop.emit({ t: 'pk+', i: id, ty: type, p: [pos.x, gy, pos.z], l: t });
+    this.addPickup(id, type, pos.x, gy, pos.z, t);
+  }
+
+  addPickup(id, type, x, y, z, t) {
+    const mesh = new THREE.Mesh(this.pickupGeo, this.pickupMats[type]);
+    mesh.position.set(x, y, z);
     this.scene.add(mesh);
-    this.pickups.push({ type, mesh, t: 25 + 8 * (this.player.perks.scavenger | 0), base: new THREE.Vector3(pos.x, gy, pos.z) });
+    this.pickups.push({ id, type, mesh, t, base: new THREE.Vector3(x, y, z) });
+  }
+
+  /** Co-op: a pickup was taken (by = player id) or timed out (by = -1). */
+  removePickup(id, by) {
+    const i = this.pickups.findIndex((k) => k.id === id);
+    if (i < 0) return;
+    const k = this.pickups[i];
+    this.scene.remove(k.mesh);
+    this.pickups.splice(i, 1);
+    if (by === this.coop.myId) this.applyPickup(k.type);
   }
 
   updatePickups(dt) {
@@ -1269,11 +1450,15 @@ export class Game {
       k.mesh.position.y = k.base.y + Math.sin(this.time * 3 + i) * 0.1;
       k.mesh.visible = k.t > 5 || Math.sin(this.time * 18) > 0;
       if (Math.random() < dt * 12) this.effects.pickupGlow(k.mesh.position, new THREE.Color(PICKUPS[k.type].color));
-      const d = Math.hypot(P.x - k.base.x, P.z - k.base.z);
-      if ((d < 1.3 && Math.abs(P.y + 0.6 - k.base.y) < 1.6 && !this.player.dead) || k.t <= 0) {
-        if (k.t > 0) this.applyPickup(k.type);
-        this.scene.remove(k.mesh);
-        this.pickups.splice(i, 1);
+      if (this.coop.client) continue; // the host says who took it
+      let by = k.t <= 0 ? -1 : null;
+      for (const tg of by === null ? this.targets() : []) {
+        const Q = tg.pos;
+        if (!tg.dead && Math.hypot(Q.x - k.base.x, Q.z - k.base.z) < 1.3 && Math.abs(Q.y + 0.6 - k.base.y) < 1.6) { by = tg.id; break; }
+      }
+      if (by !== null) {
+        this.coop.emit({ t: 'pk-', i: k.id, by });
+        this.removePickup(k.id, by);
       }
     }
   }
@@ -1324,7 +1509,8 @@ export class Game {
     let dt = (now - this.last) / 1000;
     this.last = now;
     dt = Math.min(dt, 0.05);
-    if (this.state === 'play' && !this.paused) this.update(dt);
+    // co-op games keep running behind the pause menu
+    if (this.state === 'play' && (!this.paused || this.coop.active)) this.update(dt);
     else if (this.state === 'menu' || this.state === 'over') this.updateMenu(dt);
     this.audio.updateMusic(dt, this.musicMood());
     this.render();
@@ -1359,23 +1545,27 @@ export class Game {
     const p = this.player;
     // pointer-lock watchdog: the browser refuses to re-lock after Esc (no user gesture),
     // so instead of leaving the player stuck without mouse look, fall back to the pause menu
-    if (!this.shopOpen && !p.dead && !this.input.locked) {
+    if (!this.paused && !this.shopOpen && !p.dead && !this.input.locked) {
       this.unlockedT = (this.unlockedT || 0) + dt;
-      if (this.unlockedT > 0.35) { this.unlockedT = 0; this.pause(); return; }
+      if (this.unlockedT > 0.35) { this.unlockedT = 0; this.pause(); if (!this.coop.active) return; }
     } else this.unlockedT = 0;
-    if (!this.shopOpen) {
+    if (this.paused) p.update(dt, IDLE_INPUT, 1, 0);
+    else if (!this.shopOpen) {
       p.update(dt, this.input, this.weapons.cur ? this.weapons.cur.stats.move : 1, this.weapons.adsEase);
       this.weapons.update(dt);
       if (this.input.actHit('grenade')) this.throwGrenade();
     }
+    this.coop.update(dt);
     this.navT -= dt;
     if (this.navT <= 0) {
-      this.world.updateNav(p.pos);
+      this.world.updateNav(this.targets());
       this.navT = 0.25;
     }
     this.zombies.update(dt);
     this.traps.update(dt);
-    if (!p.dead) this.updateDirector(dt);
+    if (this.coop.client) {
+      if (this.phase === 'intermission') this.intermissionT = Math.max(0, this.intermissionT - dt);
+    } else if (this.targets().some((t) => !t.dead)) this.updateDirector(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
 
@@ -1399,7 +1589,7 @@ export class Game {
       q.t -= dt;
       if (q.t <= 0) {
         this.chainQueue.splice(i, 1);
-        this.explode(q.pos, 3.8, 180 * (this.powerups.rage > 0 ? 2 : 1), { self: 0, small: true, source: 'chain' });
+        this.explode(q.pos, 3.8, 180 * (this.powerups.rage > 0 ? 2 : 1), { self: 0, small: true, source: 'chain', owner: q.owner });
       }
     }
     for (let i = this.stuck.length - 1; i >= 0; i--) {

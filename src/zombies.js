@@ -38,6 +38,7 @@ const DEATHS = ['fall', 'fall', 'crumple', 'spin'];
 const POOL_MAX = 12;
 const RESET_BONES = ['Head', 'LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm', 'LeftUpLeg', 'LeftLeg', 'RightUpLeg', 'RightLeg'];
 const VAULT_T = 0.8, HIT_T = 0.3;
+const KINDS = ['swipe', 'grab', 'slash', 'bite'];
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _s = new THREE.Vector3(), _cur = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _wq = new THREE.Quaternion(), _pq = new THREE.Quaternion();
@@ -310,6 +311,9 @@ export class ZombieManager {
     };
     this.alive = [];
     this.dying = [];
+    this.byNid = new Map(); // co-op: network id -> zombie (alive or dying)
+    this.nidSeq = 0;
+    this.puppet = false; // co-op client: zombies only mirror the host's snapshots
     this.groanT = 1;
     this.speedMul = 1;
     eyeGeo = new THREE.SphereGeometry(1, 8, 6);
@@ -396,12 +400,12 @@ export class ZombieManager {
     return z;
   }
 
-  spawn(typeKey, pos, scales = {}) {
+  spawn(typeKey, pos, scales = {}, look = null) {
     const { hpScale = 1, speedScale = 1, dmgScale = 1, attackScale = 1 } = scales;
     const T = ZTYPES[typeKey];
-    const mk = pick(T.models);
+    const mk = look ? look.mk : pick(T.models);
     const z = this.pool.get(typeKey + '|' + mk)?.pop() || this.build(typeKey, mk);
-    const h = rand(T.height[0], T.height[1]);
+    const h = look ? look.h : rand(T.height[0], T.height[1]);
     const k = h / 1.8, s = h / z.tplHeight;
     z.scaleGroup.scale.set(s * z.widen, s, s * z.widen);
     z.scaleGroup.position.set(0, 0, 0);
@@ -461,11 +465,29 @@ export class ZombieManager {
     z.root.updateMatrixWorld(true);
     this.cacheHitboxes(z);
     this.alive.push(z);
+    z.nid = look ? look.n : ++this.nidSeq;
+    z.lastOwner = undefined;
+    z.nb = null;
+    this.byNid.set(z.nid, z);
+    const co = this.game.coop;
+    if (co && co.host) co.emit({ t: 'zs', n: z.nid, ty: typeKey, mk, h: +h.toFixed(3), p: [pos.x, pos.y, pos.z], y: +z.yaw.toFixed(3), hp: Math.round(z.maxHp) });
     return z;
+  }
+
+  /** Co-op client: create the local copy of a zombie the host spawned. */
+  spawnPuppet(m) {
+    if (this.byNid.has(m.n)) return;
+    const z = this.spawn(m.ty, _t1.set(m.p[0], m.p[1], m.p[2]), {}, { mk: m.mk, h: m.h, n: m.n });
+    z.yaw = m.y;
+    z.root.rotation.y = z.yaw;
+    z.hp = z.maxHp = m.hp;
+    z.nb = [];
+    z.seen = performance.now() / 1000;
   }
 
   /** Take a zombie out of the scene and keep its body for reuse. */
   removeZombie(z) {
+    if (this.byNid.get(z.nid) === z) this.byNid.delete(z.nid);
     this.scene.remove(z.root);
     z.mixer.stopAllAction();
     const key = z.type + '|' + z.model;
@@ -492,6 +514,7 @@ export class ZombieManager {
     for (const z of this.dying) this.removeZombie(z);
     this.alive.length = 0;
     this.dying.length = 0;
+    this.byNid.clear();
     for (const b of this.globs) this.scene.remove(b.mesh);
     for (const p of this.puddles) { this.scene.remove(p.mesh); p.mesh.material.dispose(); }
     for (const x of this.fx) { this.scene.remove(x.mesh); x.mesh.material.dispose(); }
@@ -508,6 +531,8 @@ export class ZombieManager {
     const cam = g.camera;
     this._pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this._pm);
+    if (this.puppet) return this.updatePuppets(dt);
+    const targets = g.targets();
 
     // separation (positional), only between zombies on the same level
     for (let i = 0; i < list.length; i++) {
@@ -529,7 +554,13 @@ export class ZombieManager {
       }
     }
 
-    for (const z of [...list]) this.updateAlive(z, dt, P);
+    for (const z of [...list]) this.updateAlive(z, dt, targets);
+    this.updateShared(dt);
+  }
+
+  /** Projectiles, puddles, gibs, corpses and groans: the same on the host and on clients. */
+  updateShared(dt) {
+    const g = this.game, P = g.player.pos, list = this.alive;
     this.updateGlobs(dt);
     this.updatePuddles(dt);
     this.updateFx(dt);
@@ -552,10 +583,10 @@ export class ZombieManager {
   }
 
   /** Pick the walking direction (into _dir): chase, flow field, or head for / ride an escalator. */
-  steer(z, dt, P, dist, dx, dz) {
-    const W = this.game.world;
+  steer(z, dt, tg, dist, dx, dz) {
+    const W = this.game.world, P = tg.pos;
     if (z.link) {
-      if (W.playerLink === z.link) { _dir.set(dx / (dist || 1), 0, dz / (dist || 1)); return; }
+      if (tg.link === z.link) { _dir.set(dx / (dist || 1), 0, dz / (dist || 1)); return; }
       const e = z.linkEnd;
       _dir.set(e.x - z.pos.x, 0, e.z - z.pos.z);
       const d = _dir.length();
@@ -565,10 +596,10 @@ export class ZombieManager {
     }
     const zf = W.floorOf(z.baseY);
     const F = W.floors[zf];
-    const same = zf === W.playerFloor;
+    const same = zf === tg.floor;
     z.losT -= dt;
     z.navForce -= dt;
-    if (same && !W.playerLink) {
+    if (same && !tg.link) {
       // walk straight at the player only when nothing blocks the way, otherwise follow the flow field
       if (z.losT <= 0) {
         z.losT = rand(0.15, 0.3);
@@ -584,7 +615,7 @@ export class ZombieManager {
     else _dir.set(dx / (dist || 1), 0, dz / (dist || 1));
     // reached the foot (or top) of an escalator: ride it
     for (const L of W.links) {
-      if (same && W.playerLink !== L) continue;
+      if (same && tg.link !== L) continue;
       for (const e of L.ends) {
         if (e.f !== zf) continue;
         const ex = e.x - z.pos.x, ez = e.z - z.pos.z;
@@ -593,8 +624,24 @@ export class ZombieManager {
     }
   }
 
-  updateAlive(z, dt, P) {
+  /** Chase the nearest living player (re-picked now and then; another floor counts as further). */
+  pickTarget(z, targets, dt) {
+    z.tgtT = (z.tgtT || 0) - dt;
+    if (z.tgt && z.tgtT > 0 && !z.tgt.dead && targets.includes(z.tgt)) return z.tgt;
+    z.tgtT = rand(0.5, 0.9);
+    let best = null, bd = Infinity;
+    for (const t of targets) {
+      if (t.dead) continue;
+      const d = Math.hypot(t.pos.x - z.pos.x, t.pos.z - z.pos.z) + (Math.abs(t.pos.y - z.baseY) > 1.7 ? 30 : 0);
+      if (d < bd) { bd = d; best = t; }
+    }
+    z.tgt = best || z.tgt || targets[0];
+    return z.tgt;
+  }
+
+  updateAlive(z, dt, targets) {
     const g = this.game, T = z.T, W = g.world;
+    const tg = this.pickTarget(z, targets, dt), P = tg.pos;
     z.attackCd -= dt;
     z.stagger -= dt;
     z.vaultCd -= dt;
@@ -634,7 +681,7 @@ export class ZombieManager {
     const dist = Math.hypot(dx, dz);
     const level = Math.abs(P.y - z.baseY) < 1.7; // same storey as the player
     if (z.vaultT > 0) _dir.set(Math.sin(z.vaultYaw), 0, Math.cos(z.vaultYaw));
-    else this.steer(z, dt, P, dist, dx, dz);
+    else this.steer(z, dt, tg, dist, dx, dz);
     if (z.detour > 0) {
       z.detour -= dt;
       _dir.set(_dir.x * 0.3 + -_dir.z * z.detourDir, 0, _dir.z * 0.3 + _dir.x * z.detourDir).normalize();
@@ -651,7 +698,7 @@ export class ZombieManager {
 
     // ---- attack
     const reach = T.range * (T.boss ? 1 : z.k / (z.k > 1.1 ? 1.15 : 1)) * (z.crawl ? 0.85 : 1) + 0.1;
-    const pAlive = !g.player.dead;
+    const pAlive = !tg.dead;
     if (!z.attacking && pAlive && level && dist < reach && z.attackCd <= 0 && !z.vaultT && (!z.crawl || z.crawlT > 0.6) && !z.spitT && !z.screamT && z.chargeState !== 'wind') {
       z.attacking = true;
       z.attackT = 0;
@@ -674,8 +721,7 @@ export class ZombieManager {
         if (dist < reach + 0.5 && pAlive && level) {
           const arms = (z.severed.armL ? 0 : 1) + (z.severed.armR ? 0 : 1);
           const mul = z.crawl ? 0.7 : T.boss ? 1 : arms === 2 ? 1 : arms === 1 ? 0.8 : 0.6;
-          g.damagePlayer(z.dmg * mul, z.pos);
-          if (T.boss || z.type === 'brute') g.player.addShake(0.5);
+          g.damageTarget(tg, z.dmg * mul, z.pos, { shake: T.boss || z.type === 'brute' ? 0.5 : 0 });
         }
       }
       if (z.attackT >= 0.85) {
@@ -728,12 +774,16 @@ export class ZombieManager {
       g.player.addShake(clamp(0.7 - dist / 30, 0, 0.7));
       g.effects.impact?.(_t1.copy(z.headC), _t2.set(-Math.sin(z.yaw), 0, -Math.cos(z.yaw)), false);
     }
-    // keep out of the player
-    const pdx = z.pos.x - P.x, pdz = z.pos.z - P.z;
-    const pd = Math.hypot(pdx, pdz), minD = z.radius + 0.42;
-    if (pd < minD && pd > 1e-4 && P.y - z.baseY < 1.2 && P.y - z.baseY > -1.2) {
-      z.pos.x = P.x + (pdx / pd) * minD;
-      z.pos.z = P.z + (pdz / pd) * minD;
+    // keep out of the players
+    for (const t of targets) {
+      const Q = t.pos;
+      if (t.dead) continue;
+      const pdx = z.pos.x - Q.x, pdz = z.pos.z - Q.z;
+      const pd = Math.hypot(pdx, pdz), minD = z.radius + 0.42;
+      if (pd < minD && pd > 1e-4 && Q.y - z.baseY < 1.2 && Q.y - z.baseY > -1.2) {
+        z.pos.x = Q.x + (pdx / pd) * minD;
+        z.pos.z = Q.z + (pdz / pd) * minD;
+      }
     }
     // stuck detection -> sidestep
     z.stuckT += dt;
@@ -755,6 +805,12 @@ export class ZombieManager {
     if (z.crawl) animSpeed = 0.3;
     if (z.vaultT > 0) animSpeed = 0.35;
     z.mixer.timeScale = damp(z.mixer.timeScale, animSpeed, 8, dt);
+    this.animate(z, dt);
+  }
+
+  /** Run the clip, procedural pose and hit volumes, less often for far or off-screen zombies. */
+  animate(z, dt) {
+    const g = this.game, T = z.T;
     const cp = g.camera.position;
     const cd = Math.hypot(cp.x - z.pos.x, cp.y - z.pos.y, cp.z - z.pos.z);
     _sph.center.set(z.pos.x, z.pos.y + 0.9 * z.k, z.pos.z);
@@ -771,6 +827,104 @@ export class ZombieManager {
       this.pose(z, dt);
       this.cacheHitboxes(z);
     } else this.shiftHitboxes(z);
+  }
+
+  // ---------------------------------------------------------------- co-op
+  /** Host: one zombie as a snapshot row [nid, x, y, z, yaw, anim speed, flags, attack time, ability time]. */
+  snapRow(z) {
+    const cs = z.chargeState === 'wind' ? 1 : z.chargeState === 'run' ? 2 : 0;
+    const f = (z.attacking ? 1 : 0) | (z.crawl ? 2 : 0) | (z.enraged ? 4 : 0) | (z.burnT > 0 ? 8 : 0) | (z.slowT > 0 ? 16 : 0) | (z.buffT > 0 ? 32 : 0)
+      | (z.hold ? 64 : 0) | (z.spitT > 0 ? 128 : 0) | (z.screamT > 0 ? 256 : 0) | (z.lungeT > 0 ? 512 : 0) | (Math.max(0, KINDS.indexOf(z.attackKind)) << 10)
+      | (z.attackSide > 0 ? 4096 : 0) | (cs << 13) | (z.vaultT > 0 ? 32768 : 0);
+    const aux = z.spitT || z.screamT || z.lungeT || z.vaultT || 0;
+    const r = (v) => Math.round(v * 100) / 100;
+    return [z.nid, r(z.pos.x), r(z.pos.y), r(z.pos.z), Math.round(z.yaw * 1000) / 1000, Math.round(z.mixer.timeScale * 100), f, Math.round(z.attackT * 100), Math.round(aux * 100)];
+  }
+
+  /** Client: take a snapshot row for the local copy. */
+  applySnap(row, now) {
+    const z = this.byNid.get(row[0]);
+    if (!z || z.dead || !z.nb) return;
+    z.seen = now;
+    z.nb.push([now, row[1], row[2], row[3], row[4]]);
+    if (z.nb.length > 6) z.nb.shift();
+    z.animTs = row[5] / 100;
+    const f = row[6], aux = row[8] / 100;
+    const was = z.attacking;
+    z.attacking = !!(f & 1);
+    if (z.attacking && !was) this.game.audio.zombieAttack(_t1.copy(z.pos).setY(z.baseY + 1.5 * z.k), z.T.pitch);
+    if (f & 2 && !z.crawl) { z.crawl = true; z.crawlT = 0; z.crawlHk = Math.max(0.5, z.hips.y - z.baseY); }
+    if (f & 4 && !z.enraged) this.enrage(z);
+    z.pBurn = !!(f & 8);
+    z.pChill = !!(f & 16);
+    z.buffT = f & 32 ? 0.3 : 0;
+    z.hold = !!(f & 64);
+    z.spitT = f & 128 ? aux : 0;
+    z.screamT = f & 256 ? aux : 0;
+    z.lungeT = f & 512 ? aux : 0;
+    z.vaultT = f & 32768 ? aux : 0;
+    z.attackKind = KINDS[(f >> 10) & 3];
+    z.attackSide = f & 4096 ? 1 : -1;
+    const cs = (f >> 13) & 3;
+    z.chargeState = cs === 1 ? 'wind' : cs === 2 ? 'run' : null;
+    z.attackT = row[7] / 100;
+  }
+
+  /** Client: move the local copies along the host's snapshots (shown a little in the past) and animate them. */
+  updatePuppets(dt) {
+    const g = this.game, now = performance.now() / 1000, rt = now - 0.12;
+    for (const z of [...this.alive]) {
+      // the host stopped sending it and no kill arrived: drop it
+      if (z.seen && now - z.seen > 3) {
+        this.alive.splice(this.alive.indexOf(z), 1);
+        this.removeZombie(z);
+        continue;
+      }
+      const nb = z.nb;
+      if (nb && nb.length) {
+        let a = nb[0], b = nb[nb.length - 1];
+        for (let i = 0; i < nb.length - 1; i++) if (nb[i][0] <= rt && nb[i + 1][0] >= rt) { a = nb[i]; b = nb[i + 1]; break; }
+        const u = b[0] > a[0] ? clamp((rt - a[0]) / (b[0] - a[0]), 0, 1) : 1;
+        z.pos.set(a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u);
+        const dy = Math.atan2(Math.sin(b[4] - a[4]), Math.cos(b[4] - a[4]));
+        z.yaw = a[4] + dy * u;
+        z.baseY = z.pos.y;
+      }
+      if (z.hitT > 0) z.hitT -= dt;
+      if (z.crawl) z.crawlT += dt;
+      if (z.bleedT > 0) this.bleed(z, dt);
+      // tint: hit flash > burning > chilled
+      if (z.flashT > 0) z.flashT -= dt;
+      const mode = z.flashT > 0 ? 1 : z.pBurn ? 2 : z.pChill ? 3 : 0;
+      if (mode || z.tintMode) {
+        const f = 0.6 + Math.random() * 0.5;
+        for (const m of z.mats) {
+          if (mode === 1) { m.emissive.setRGB(0.9, 0.1, 0.05); m.emissiveIntensity = 1; }
+          else if (mode === 2) { m.emissive.setRGB(f, 0.25 * f, 0.02); m.emissiveIntensity = 1; }
+          else if (mode === 3) { m.emissive.setRGB(0.05, 0.22, 0.45); m.emissiveIntensity = 1; }
+          else { m.emissive.copy(m.userData.baseEmissive); m.emissiveIntensity = m.userData.baseEI; }
+        }
+        z.tintMode = mode;
+      }
+      if (z.pBurn && Math.random() < dt * 25) g.effects.burnOn(_t1.copy(z.hips).add(_t2.set(0, rand(-0.3, 0.6) * z.k, 0)));
+      if (z.buffT > 0 && Math.random() < dt * 8) g.effects.add.emit(z.hips.x, z.hips.y, z.hips.z, rand(-0.3, 0.3), rand(0.5, 1.5), rand(-0.3, 0.3), 0.5, 0.22 * z.k, 0.05, 0xb040ff, 0.7, 0x5010a0, 0, 0, 1, 0);
+      if (z.chargeState === 'run' && Math.random() < dt * 30) g.effects.smoke.emit(z.feet.x, z.baseY + 0.2, z.feet.z, rand(-1, 1), rand(0.5, 1.5), rand(-1, 1), 1.2, 0.5, 1.6, 0x3a342c, 0.5, 0x1a1814, 0, 0, 1, 0);
+      if (z.T.aura && Math.random() < dt * 25) {
+        const a = rand(0, 6.28), r = rand(0.5, 3);
+        g.effects.goo.emit(z.pos.x + Math.cos(a) * r, z.baseY + rand(0.2, 2.5), z.pos.z + Math.sin(a) * r, 0, rand(0.3, 1), 0, 1.4, 0.5, 1.4, 0x6a9a20, 0.25, 0x2a4008, 0, -0.3, 0.6, 0);
+      }
+      z.mixer.timeScale = damp(z.mixer.timeScale, z.animTs ?? 1, 8, dt);
+      z.root.rotation.y = z.yaw;
+      this.animate(z, dt);
+    }
+    this.updateShared(dt);
+  }
+
+  /** Client: the host killed it. */
+  puppetKill(m) {
+    const z = this.byNid.get(m.n);
+    if (!z || z.dead) return;
+    this.kill(z, { part: m.pa, explosive: !!m.ex, source: m.src, deathKind: m.dk, spinSign: m.ss, airVy: m.av, dir: new THREE.Vector3(m.d[0], 0, m.d[2]) });
   }
 
   /** Slow a zombie for t seconds to f × speed (the strongest active slow wins). */
@@ -934,6 +1088,17 @@ export class ZombieManager {
     z.cache.copy(z.pos);
   }
 
+  /** Half health: big ones break into a run. */
+  enrage(z) {
+    z.enraged = true;
+    z.speed = z.T.rage * (z.baseSpeed / z.T.speed[0]);
+    z.walk.crossFadeTo(z.run.reset().play(), 0.4, false);
+    z.action = z.run;
+    z.natural = MODEL_ANIMS[z.model].runSpeed * z.k;
+    for (const m of z.mats) if (m.userData.baseEI > 1) { m.userData.baseEI *= 1.8; }
+    this.game.audio.groan(_t1.copy(z.pos).setY(z.baseY + 2), z.T.pitch * 0.8, 1.4);
+  }
+
   // ---------------------------------------------------------------- combat
   raycast(o, d, maxT, out = []) {
     out.length = 0;
@@ -967,31 +1132,18 @@ export class ZombieManager {
 
   /** Apply damage. Returns true if this killed the zombie. */
   damage(z, amount, opts = {}) {
-    if (z.dead) return false;
+    if (z.dead || this.puppet) return false;
     z.hp -= amount;
-    if (!opts.silent) {
-      z.flashT = 0.07;
-      // directional flinch
-      if (opts.dir && amount >= 8) {
-        z.hitT = HIT_T;
-        z.hitAx.set(opts.dir.z, 0, -opts.dir.x);
-        if (z.hitAx.lengthSq() < 1e-6) z.hitAx.set(1, 0, 0);
-        z.hitAx.normalize();
-        z.hitAmt = clamp(amount / 70, 0.12, 0.5) * (z.T.boss ? 0.25 : z.T.noFlinch ? 0.5 : 1);
-        z.hitHead = opts.part === 'head';
-      }
+    if (opts.owner !== undefined) z.lastOwner = opts.owner;
+    const co = this.game.coop;
+    if (co && co.host && !opts.silent && amount >= 8 && opts.source !== 'fire') {
+      const d = opts.dir, p = opts.point;
+      co.emit({ t: 'zh', n: z.nid, a: Math.round(amount), pa: opts.part, d: d ? [+d.x.toFixed(2), +d.y.toFixed(2), +d.z.toFixed(2)] : 0, pt: p ? [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)] : 0 }, true, opts.owner);
     }
+    if (!opts.silent) this.flinch(z, amount, opts.dir, opts.part);
     if (!z.T.noFlinch && amount >= 20 && !opts.silent) z.stagger = opts.part === 'head' ? 0.3 : opts.part === 'legs' ? 0.35 : 0.14;
     if (opts.burn) z.burnT = 4;
-    if (z.T.rage && !z.enraged && z.hp < z.maxHp * 0.5) {
-      z.enraged = true;
-      z.speed = z.T.rage * (z.baseSpeed / z.T.speed[0]);
-      z.walk.crossFadeTo(z.run.reset().play(), 0.4, false);
-      z.action = z.run;
-      z.natural = MODEL_ANIMS[z.model].runSpeed * z.k;
-      for (const m of z.mats) if (m.userData.baseEI > 1) { m.userData.baseEI *= 1.8; }
-      this.game.audio.groan(_t1.copy(z.pos).setY(z.baseY + 2), z.T.pitch * 0.8, 1.4);
-    }
+    if (z.T.rage && !z.enraged && z.hp < z.maxHp * 0.5) this.enrage(z);
     // dismemberment: limbs have their own health
     if (!z.T.boss && opts.side && (opts.part === 'arm' || opts.part === 'legs')) {
       const key = (opts.part === 'arm' ? 'arm' : 'leg') + opts.side;
@@ -1007,10 +1159,24 @@ export class ZombieManager {
     return false;
   }
 
+  /** Hit flash and a flinch away from the hit (also used alone on co-op clients). */
+  flinch(z, amount, dir, part) {
+    z.flashT = 0.07;
+    if (dir && amount >= 8) {
+      z.hitT = HIT_T;
+      z.hitAx.set(dir.z, 0, -dir.x);
+      if (z.hitAx.lengthSq() < 1e-6) z.hitAx.set(1, 0, 0);
+      z.hitAx.normalize();
+      z.hitAmt = clamp(amount / 70, 0.12, 0.5) * (z.T.boss ? 0.25 : z.T.noFlinch ? 0.5 : 1);
+      z.hitHead = part === 'head';
+    }
+  }
+
   /** Cut a limb off: collapse the bone, leave a stump, throw a gib. cut 0 = shoulder/hip, 1 = elbow/knee. */
   sever(z, key, dir, cut = 1) {
     if (z.severed[key] || z.T.boss) return;
     const g = this.game;
+    if (g.coop && g.coop.host) g.coop.emit({ t: 'zv', n: z.nid, k: key, c: cut, d: dir ? [+dir.x.toFixed(2), +dir.y.toFixed(2), +dir.z.toFixed(2)] : 0 });
     const boneName = LIMBS[key][cut];
     const bone = z.bones[boneName];
     if (!bone || !bone.parent) return;
@@ -1140,14 +1306,21 @@ export class ZombieManager {
     z.knock.set(dir.x, 0, dir.z).normalize().multiplyScalar(kb);
     z.mixer.timeScale = 0.4;
     z.tilt.rotation.z = 0;
-    z.deathKind = opts.part === 'head' ? 'crumple' : opts.explosive ? 'fall' : pick(DEATHS);
-    if (opts.explosive && !z.T.boss && !z.crawl) z.airVy = rand(2.5, 5);
+    z.deathKind = opts.deathKind || (opts.part === 'head' ? 'crumple' : opts.explosive ? 'fall' : pick(DEATHS));
+    if (opts.spinSign) z.spinSign = opts.spinSign;
+    if (opts.explosive && !z.T.boss && !z.crawl) z.airVy = opts.airVy ?? rand(2.5, 5);
+    const co = g.coop;
+    if (co && co.host) co.emit({ t: 'zk', n: z.nid, pa: opts.part, ex: opts.explosive ? 1 : 0, src: opts.source, dk: z.deathKind, ss: z.spinSign, av: +z.airVy.toFixed(2), d: [+dir.x.toFixed(2), 0, +dir.z.toFixed(2)] });
     if (opts.part === 'head' && !z.T.boss) {
       z.decapitated = true;
       z.bones.Head.scale.setScalar(0.001);
       z.eyes.forEach((e) => (e.visible = false));
       g.effects.bloodBurst(z.headC, 1);
       g.audio.gore(z.headC);
+    }
+    if (this.puppet) {
+      g.audio.zombieDie(_t1.copy(z.pos).setY(z.baseY + 1.5), z.T.pitch);
+      return;
     }
     // gore on big kills: the limb that took the killing blow comes off, explosions tear several off
     if (!z.T.boss) {
@@ -1224,7 +1397,7 @@ export class ZombieManager {
         z.hold = true;
         if (!z.spitDone && z.spitT > 0.3) { z.spitDone = true; this.launchGlob(z); }
         if (z.spitT > 0.7) z.spitT = 0;
-      } else if (z.spitCd <= 0 && z.los && dist > 4.5 && dist < 24 && !busy && !g.player.dead) {
+      } else if (z.spitCd <= 0 && z.los && dist > 4.5 && dist < 24 && !busy && !z.tgt.dead) {
         z.spitT = 0.001;
         z.spitDone = false;
         z.spitCd = rand(2.6, 3.6);
@@ -1271,11 +1444,8 @@ export class ZombieManager {
         z.chargeT -= dt;
         z.spOverride = 14;
         if (Math.random() < dt * 30) g.effects.smoke.emit(z.feet.x, z.baseY + 0.2, z.feet.z, rand(-1, 1), rand(0.5, 1.5), rand(-1, 1), 1.2, 0.5, 1.6, 0x3a342c, 0.5, 0x1a1814, 0, 0, 1, 0);
-        if (dist < z.radius + 1.3 && !g.player.dead) {
-          g.damagePlayer(z.dmg * 1.1, z.pos);
-          const pv = g.player.vel;
-          pv.x += Math.sin(z.yaw) * 13; pv.z += Math.cos(z.yaw) * 13; pv.y = 5.5;
-          g.player.addShake(0.9);
+        if (dist < z.radius + 1.3 && !z.tgt.dead) {
+          g.damageTarget(z.tgt, z.dmg * 1.1, z.pos, { push: [Math.sin(z.yaw) * 13, 5.5, Math.cos(z.yaw) * 13], shake: 0.9 });
           z.chargeState = null;
           z.chargeCd = rand(6, 9);
           z.attackCd = 1;
@@ -1283,8 +1453,8 @@ export class ZombieManager {
       } else if (z.chargeCd <= 0 && z.los && dist > 7 && dist < 34 && !busy) {
         z.chargeState = 'wind';
         z.chargeT = 0.9;
-        g.audio.roar(z.headC, 0.5);
-        g.hud.feed('The Butcher is charging!', 'event');
+        g.sfxAll('roar', z.headC, 0.5);
+        g.feedAll('The Butcher is charging!', 'event');
       }
     }
     if (T.summon) {
@@ -1295,9 +1465,12 @@ export class ZombieManager {
       }
     }
     if (T.aura) {
-      if (dist < 5 && !g.player.dead && Math.abs(g.player.pos.y - z.baseY) < 2) {
-        z.auraAcc += dt;
-        if (z.auraAcc > 0.5) { z.auraAcc = 0; g.damagePlayer(4 * z.scales.dmgScale, null); }
+      z.auraAcc += dt;
+      if (z.auraAcc > 0.5) {
+        z.auraAcc = 0;
+        for (const t of g.targets()) {
+          if (!t.dead && Math.abs(t.pos.y - z.baseY) < 2 && Math.hypot(t.pos.x - z.pos.x, t.pos.z - z.pos.z) < 5) g.damageTarget(t, 4 * z.scales.dmgScale, null);
+        }
       }
       z.puddleT -= dt;
       if (z.puddleT <= 0) { z.puddleT = 2.6; this.addPuddle(z.pos.x, z.pos.z, 2.4, 7, 8, z.baseY); }
@@ -1309,17 +1482,23 @@ export class ZombieManager {
   }
 
   launchGlob(z) {
-    const g = this.game, P = g.player.pos;
+    const g = this.game, tg = z.tgt || { pos: g.player.pos, vel: g.player.vel }, P = tg.pos;
     const start = new THREE.Vector3().copy(z.headC).addScaledVector(_t1.set(Math.sin(z.yaw), 0, Math.cos(z.yaw)), 0.3 * z.k);
     const target = _t2.set(P.x, P.y + 1.0, P.z);
     const T = clamp(start.distanceTo(target) / 15, 0.35, 1.6);
-    target.x += g.player.vel.x * T * 0.6;
-    target.z += g.player.vel.z * T * 0.6;
+    target.x += (tg.vel ? tg.vel.x : 0) * T * 0.6;
+    target.z += (tg.vel ? tg.vel.z : 0) * T * 0.6;
     const vel = new THREE.Vector3((target.x - start.x) / T, (target.y - start.y) / T + 0.5 * GLOB_G * T, (target.z - start.z) / T);
+    this.addGlob(start, vel, z.dmg * 1.4, z.pos);
+    if (g.coop && g.coop.host) g.coop.emit({ t: 'glob', s: start.toArray(), v: vel.toArray(), d: z.dmg * 1.4, f: z.pos.toArray() });
+  }
+
+  /** A spit glob in flight. Every machine simulates it; each one only checks its own player for hits. */
+  addGlob(start, vel, dmg, from) {
     const mesh = new THREE.Mesh(this.globGeo, this.globMat);
     mesh.position.copy(start);
     this.scene.add(mesh);
-    this.globs.push({ mesh, vel, t: 0, dmg: z.dmg * 1.4, from: z.pos.clone() });
+    this.globs.push({ mesh, vel: vel.clone(), t: 0, dmg, from: from.clone() });
   }
 
   updateGlobs(dt) {
@@ -1365,15 +1544,17 @@ export class ZombieManager {
     if (direct) {
       g.damagePlayer(b.dmg, b.from);
       g.hud.acid();
-      this.addPuddle(P.x, P.z, 1.5, 5, 9, g.world.groundBelow(P.x, P.y, P.z));
+      this.addPuddle(P.x, P.z, 1.5, 5, 9, g.world.groundBelow(P.x, P.y, P.z), true);
     } else {
       const d = Math.hypot(p.x - P.x, p.y - (P.y + 0.8), p.z - P.z);
       if (d < 1.7 && !g.player.dead) g.damagePlayer(b.dmg * 0.5, b.from);
-      if (b.floor) this.addPuddle(p.x, p.z, 1.5, 5, 9, p.y);
+      if (b.floor) this.addPuddle(p.x, p.z, 1.5, 5, 9, p.y, true);
     }
   }
 
-  addPuddle(x, z, radius, life, dps, y = 0) {
+  addPuddle(x, z, radius, life, dps, y = 0, local = false) {
+    const co = this.game.coop;
+    if (!local && co && co.host) co.emit({ t: 'puddle', a: [x, z, radius, life, dps, y] });
     const mat = new THREE.MeshBasicMaterial({ map: this.puddleTex, color: new THREE.Color(0.22, 0.75, 0.06), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
     const mesh = new THREE.Mesh(this.puddleGeo || (this.puddleGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2)), mat);
     mesh.position.set(x, y + 0.035 + Math.random() * 0.01, z);
@@ -1409,7 +1590,7 @@ export class ZombieManager {
 
   scream(z) {
     const g = this.game;
-    g.audio.scream(z.headC);
+    g.sfxAll('scream', z.headC);
     this.ring(z.pos, 0xb040ff, 15, 0.7);
     let n = 0;
     for (const o of this.alive) {
@@ -1417,12 +1598,12 @@ export class ZombieManager {
     }
     const d = z.pos.distanceTo(g.player.pos);
     g.player.addShake(clamp(0.5 - d / 40, 0, 0.5));
-    if (n > 0 && d < 30) g.hud.feed('A Screamer enraged the horde!', 'event');
+    if (n > 0) g.feedAll('A Screamer enraged the horde!', 'event');
   }
 
   summon(z) {
     const g = this.game;
-    g.audio.roar(z.headC, 0.8);
+    g.sfxAll('roar', z.headC, 0.8);
     this.ring(z.pos, 0xd040ff, 9, 0.8);
     for (let i = 0; i < 4; i++) {
       const a = z.yaw + Math.PI + (i - 1.5) * 0.7;
@@ -1432,10 +1613,12 @@ export class ZombieManager {
       c.yaw = z.yaw;
       for (let k = 0; k < 10; k++) g.effects.add.emit(pos.x, pos.y + rand(0.2, 1.6), pos.z, rand(-1, 1), rand(0.5, 2), rand(-1, 1), 0.6, 0.4, 0.05, 0xd040ff, 0.8, 0x6010a0, 0, 0, 1, 0);
     }
-    g.hud.feed('The Hive Queen summons her brood!', 'event');
+    g.feedAll('The Hive Queen summons her brood!', 'event');
   }
 
   ring(pos, color, size, life) {
+    const co = this.game.coop;
+    if (co && co.host) co.emit({ t: 'ring', p: [pos.x, pos.y, pos.z], c: color, s: size, l: life });
     const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.6), transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
     const mesh = new THREE.Mesh(this.ringGeo, mat);
     mesh.position.set(pos.x, pos.y + 0.25, pos.z);

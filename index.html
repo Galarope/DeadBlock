@@ -87,6 +87,7 @@
       <p class="tag">Arcade zombie survival. Hold the block. Kill the horde.</p>
       <div class="menu-buttons">
         <button class="big" data-ui="play">PLAY</button>
+        <button data-ui="coop">CO-OP</button>
         <button data-ui="records">Records</button>
         <button data-ui="controls">Controls</button>
         <button data-ui="settings">Settings</button>
@@ -158,12 +159,42 @@
 
     <div id="pause" class="screen hidden dim">
       <h2>PAUSED</h2>
+      <p id="pause-coop" class="coop-pause hidden">Co-op: the game keeps running. Click RESUME to get back in.</p>
       <div class="menu-buttons">
         <button class="big" data-ui="resume">RESUME</button>
         <button data-ui="controls">Controls</button>
         <button data-ui="settings">Settings</button>
         <button data-ui="quit">Quit to menu</button>
       </div>
+    </div>
+
+    <div id="coop" class="screen hidden dim">
+      <h2>CO-OP</h2>
+      <p class="coop-note">Up to 4 players, no server: you swap codes by hand (Discord, WhatsApp…). Each player keeps their own cash.</p>
+      <label class="coop-name">Your name <input id="coop-name" maxlength="14" placeholder="Player" spellcheck="false" /></label>
+      <div id="coop-choose" class="menu-buttons row">
+        <button class="big" data-ui="coop-host">HOST A GAME</button>
+        <button class="big" data-ui="coop-join">JOIN A GAME</button>
+      </div>
+      <div id="coop-hostbox" class="coopbox hidden">
+        <label>Map <select id="coop-map"></select></label>
+        <div class="step"><b>1</b> <button id="coop-invite" data-ui="coop-invite">Create an invite code</button></div>
+        <div class="codeline"><textarea id="coop-invcode" readonly placeholder="The invite code shows up here"></textarea><button data-ui="coop-copy-inv">Copy</button></div>
+        <div class="step"><b>2</b> Paste the reply your friend sends back</div>
+        <div class="codeline"><textarea id="coop-reply" placeholder="Their reply code"></textarea><button data-ui="coop-accept">Connect</button></div>
+        <p class="coop-hint">One invite per friend: repeat 1 and 2 for each one.</p>
+        <div id="coop-players"></div>
+        <div class="menu-buttons"><button class="big" id="coop-start" data-ui="coop-start" disabled>START</button></div>
+      </div>
+      <div id="coop-joinbox" class="coopbox hidden">
+        <div class="step"><b>1</b> Paste the host's invite</div>
+        <div class="codeline"><textarea id="coop-joincode" placeholder="The host's invite code"></textarea><button data-ui="coop-answer">Make my reply</button></div>
+        <div class="step"><b>2</b> Send this reply back to the host</div>
+        <div class="codeline"><textarea id="coop-anscode" readonly placeholder="Your reply shows up here"></textarea><button data-ui="coop-copy-ans">Copy</button></div>
+        <div id="coop-players2"></div>
+      </div>
+      <p id="coop-status"></p>
+      <div class="menu-buttons row"><button data-ui="coop-back">Back</button></div>
     </div>
 
     <div id="gameover" class="screen hidden dim">

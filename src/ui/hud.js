@@ -246,6 +246,16 @@ export class HUD {
         c.restore();
       }
     }
+    // teammates (co-op): green, or on the rim when out of range
+    for (const m of g.coop.peers.values()) {
+      if (!m.s) continue;
+      const dx = m.s.x - p.pos.x, dz = m.s.z - p.pos.z;
+      let rx = dx * cy - dz * sy, ry = dx * sy + dz * cy;
+      const d = Math.hypot(rx, ry) * k;
+      if (d > R - 6) { rx *= (R - 6) / d; ry *= (R - 6) / d; }
+      c.fillStyle = m.s.dead ? 'rgba(120,140,120,.7)' : '#5dff8a';
+      c.beginPath(); c.arc(rx * (d > R - 6 ? 1 : k), ry * (d > R - 6 ? 1 : k), 4, 0, Math.PI * 2); c.fill();
+    }
     // player arrow
     c.fillStyle = '#fff';
     c.beginPath(); c.moveTo(0, -7); c.lineTo(5, 5); c.lineTo(0, 2.5); c.lineTo(-5, 5); c.closePath(); c.fill();
@@ -300,9 +310,10 @@ export class HUD {
     this.set('score', g.score, (v) => (e.score.textContent = v.toLocaleString()));
     this.set('wave', g.wave, (v) => (e.wave.textContent = v));
     const zl = g.phase === 'wave' ? g.zombiesRemaining() : -1;
-    this.set('zl', zl + '|' + g.phase + '|' + Math.ceil(g.intermissionT), () => {
+    const rd = g.coop.active ? g.coop.readyText() : '';
+    this.set('zl', zl + '|' + g.phase + '|' + Math.ceil(g.intermissionT) + rd, () => {
       if (g.phase === 'wave') e.zleft.innerHTML = `<b>${zl}</b> zombies left`;
-      else if (g.phase === 'intermission') e.zleft.innerHTML = `Next wave in <b>${Math.ceil(g.intermissionT)}</b>s`;
+      else if (g.phase === 'intermission') e.zleft.innerHTML = `Next wave in <b>${Math.ceil(g.intermissionT)}</b>s` + rd;
       else e.zleft.textContent = '';
     });
     this.set('nades', g.grenades + actKey('grenade'), () => { e.nades.textContent = g.grenades; e.nadekey.textContent = actKey('grenade'); });
@@ -376,7 +387,7 @@ export class HUD {
 
     // prompt
     let prompt = '';
-    if (g.phase === 'intermission' && !p.dead) prompt = `<kbd>${actKey('armory')}</kbd> Armory &nbsp;·&nbsp; <kbd>${actKey('nextWave')}</kbd> Start next wave`;
+    if (g.phase === 'intermission' && !p.dead) prompt = `<kbd>${actKey('armory')}</kbd> Armory &nbsp;·&nbsp; <kbd>${actKey('nextWave')}</kbd> ${g.coop.active ? 'Ready' : 'Start next wave'}`;
     this.set('prompt', prompt, (v) => {
       e.prompt.innerHTML = v;
       e.prompt.style.display = v ? 'block' : 'none';

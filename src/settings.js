@@ -12,6 +12,7 @@ const defaults = {
   crossStyle: 'cross', // cross | crossdot | dot | circle
   crossColor: '#ffffff',
   map: 'city', // city | docks
+  name: '', // co-op name
 };
 
 let stored = {};

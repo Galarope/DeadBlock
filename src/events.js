@@ -51,3 +51,16 @@ export function rollMods(n) {
   }
   return m;
 }
+
+/** Rebuild the modifiers from their ids (co-op clients get the host's roll). */
+export function modsFrom(list) {
+  const m = noMods();
+  for (const id of list || []) {
+    const M = WAVE_MODS[id];
+    if (!M) continue;
+    m.list.push(id);
+    for (const k of KEYS) if (M[k]) m[k] *= M[k];
+    if (M.red) m.red = true;
+  }
+  return m;
+}

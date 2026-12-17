@@ -36,6 +36,7 @@ export class TrapManager {
       ghostBad: new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.35, depthWrite: false }),
     };
     this.geo = {};
+    this.seq = 0;
   }
 
   // ---------------------------------------------------------------- inventory
@@ -112,19 +113,44 @@ export class TrapManager {
     const pl = this.placement(_w);
     if (!pl.ok) { this.g.audio.error?.(); return false; }
     this.inv[id]--;
+    const co = this.g.coop;
+    // co-op: the host owns every trap; a client asks for it and gets it back with trap+
+    if (co.client) co.send({ t: 'trap', id, p: _w.toArray(), y: pl.yaw });
+    else this.add(id, _w, pl.yaw, co.myId);
+    this.g.audio.thud?.(this.g.audio.ctx?.currentTime ?? 0, 0.4, 90);
+    if (!this.inv[id]) { const next = TRAP_ORDER.find((k) => this.inv[k] > 0); if (next) this.sel = next; }
+    return true;
+  }
+
+  /** Put a trap down. tid is given by the host on clients. */
+  add(id, pos, yaw, owner, tid) {
+    if (!TRAPS[id]) return;
+    const co = this.g.coop;
+    tid ??= ++this.seq;
+    if (co.host) co.emit({ t: 'trap+', i: tid, id, p: [pos.x, pos.y, pos.z], y: yaw, o: owner });
     const obj = this.build(id, false);
-    obj.position.copy(_w);
-    obj.rotation.y = pl.yaw;
+    obj.position.copy(pos);
+    obj.rotation.y = yaw;
     this.scene.add(obj);
-    const t = { id, obj, pos: _w.clone(), yaw: pl.yaw, t: 0, dead: false };
+    const t = { tid, owner, id, obj, pos: new THREE.Vector3().copy(pos), yaw, t: 0, dead: false };
     if (id === 'wire') { t.life = 90; t.zapT = 0; }
     if (id === 'turret') { t.ammo = 250; t.cd = 0; t.target = null; t.scanT = 0; t.head = obj.userData.head; t.muzzle = obj.userData.muzzle; }
     if (id === 'claymore') t.armT = 1.2;
     if (id === 'oil') { t.radius = 3.2; t.lit = 0; t.life = 240; }
     this.list.push(t);
-    this.g.audio.thud?.(this.g.audio.ctx?.currentTime ?? 0, 0.4, 90);
-    if (!this.inv[id]) { const next = TRAP_ORDER.find((k) => this.inv[k] > 0); if (next) this.sel = next; }
-    return true;
+    if (owner !== co.myId) this.g.audio.thud?.(this.g.audio.ctx?.currentTime ?? 0, 0.3, 90, t.pos);
+  }
+
+  byId(tid) {
+    return this.list.find((t) => t.tid === tid);
+  }
+
+  /** Co-op client: the host took a trap away. */
+  netRemove(tid) {
+    const i = this.list.findIndex((t) => t.tid === tid);
+    if (i < 0) return;
+    this.remove(this.list[i]);
+    this.list.splice(i, 1);
   }
 
   // ---------------------------------------------------------------- models
@@ -220,11 +246,17 @@ export class TrapManager {
       this.aiming = false;
       this.hideGhost();
     }
+    const client = g.coop.client;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const t = this.list[i];
       t.t += dt;
-      this[t.id](t, dt);
-      if (t.dead) { this.remove(t); this.list.splice(i, 1); }
+      this[t.id](t, dt, !client);
+      // on clients only the host's trap- takes a trap away
+      if (t.dead && !client) {
+        g.coop.emit({ t: 'trap-', i: t.tid });
+        this.remove(t);
+        this.list.splice(i, 1);
+      }
     }
   }
 
@@ -237,7 +269,7 @@ export class TrapManager {
     return out;
   }
 
-  wire(t, dt) {
+  wire(t, dt, auth) {
     const g = this.g;
     t.life -= dt;
     const ax = Math.cos(t.yaw), az = -Math.sin(t.yaw); // wire axis (local x)
@@ -247,10 +279,11 @@ export class TrapManager {
       const along = dx * ax + dz * az, across = -dx * az + dz * ax;
       if (Math.abs(along) > 2.1 || Math.abs(across) > z.radius + 0.35) continue;
       zapped = true;
+      if (Math.random() < dt * 14) g.effects.spark.emit(z.pos.x, z.baseY + rand(0.2, 1.2), z.pos.z, rand(-2, 2), rand(1, 4), rand(-2, 2), rand(0.2, 0.4), 0.06, 0.02, 0x9ad8ff, 1, 0x2050ff, 0.5, 10, 0.4);
+      if (!auth) continue;
       this.g.zombies.slow(z, 0.4, 0.6);
       z.stagger = Math.max(z.stagger, 0.12);
-      if (Math.random() < dt * 14) g.effects.spark.emit(z.pos.x, z.baseY + rand(0.2, 1.2), z.pos.z, rand(-2, 2), rand(1, 4), rand(-2, 2), rand(0.2, 0.4), 0.06, 0.02, 0x9ad8ff, 1, 0x2050ff, 0.5, 10, 0.4);
-      if (g.zombies.damage(z, 38 * dt, { part: 'body', silent: true, source: 'trap' })) continue;
+      if (g.zombies.damage(z, 38 * dt, { part: 'body', silent: true, source: 'trap', owner: t.owner })) continue;
       if (Math.random() < dt * 4) z.flashT = 0.06;
     }
     t.zapT -= dt;
@@ -261,7 +294,7 @@ export class TrapManager {
     if (t.life <= 0) t.dead = true;
   }
 
-  turret(t, dt) {
+  turret(t, dt, auth) {
     const g = this.g, Z = g.zombies;
     t.cd -= dt;
     t.scanT -= dt;
@@ -303,7 +336,7 @@ export class TrapManager {
           const h = hits[0];
           const pt = new THREE.Vector3().copy(_d).multiplyScalar(h.t).add(mz);
           const dmg = h.part === 'head' ? 60 : 26;
-          g.zombies.damage(h.z, dmg, { part: h.part, side: h.side, dir: _d.clone(), point: pt, source: 'trap' });
+          if (auth) g.zombies.damage(h.z, dmg, { part: h.part, side: h.side, dir: _d.clone(), point: pt, source: 'trap', owner: t.owner });
           g.effects.blood(pt, _d, 0.6);
           end = pt;
         } else if (wh) g.effects.impact(wh.point, wh.normal, !!wh.collider?.metal);
@@ -322,9 +355,10 @@ export class TrapManager {
     }
   }
 
-  claymore(t, dt) {
+  claymore(t, dt, auth) {
     const g = this.g;
     if (t.armT > 0) { t.armT -= dt; return; }
+    if (!auth) return;
     const fx = Math.sin(t.yaw), fz = Math.cos(t.yaw);
     for (const z of this.zombiesNear(t, 3.4)) {
       const dx = z.pos.x - t.pos.x, dz = z.pos.z - t.pos.z;
@@ -332,15 +366,15 @@ export class TrapManager {
       if ((dx * fx + dz * fz) / d < 0.55) continue;
       t.dead = true;
       const p = new THREE.Vector3(t.pos.x + fx * 1.2, t.pos.y + 0.5, t.pos.z + fz * 1.2);
-      g.explode(p, 5.5, 520, { self: 35, source: 'trap' });
+      g.explode(p, 5.5, 520, { self: 35, source: 'trap', owner: t.owner, hurtAll: true });
       return;
     }
   }
 
-  oil(t, dt) {
+  oil(t, dt, auth) {
     const g = this.g;
     t.life -= dt;
-    const inside = this.zombiesNear(t, t.radius);
+    const inside = auth ? this.zombiesNear(t, t.radius) : [];
     for (const z of inside) {
       this.g.zombies.slow(z, 0.3, 0.6);
       if (t.lit > 0) z.burnT = Math.max(z.burnT, 3);
@@ -365,6 +399,9 @@ export class TrapManager {
 
   ignite(t) {
     if (t.id !== 'oil' || t.lit > 0) return;
+    const co = this.g.coop;
+    if (co.host) co.emit({ t: 'trapLit', i: t.tid });
+    else if (co.client) co.send({ t: 'ign', i: t.tid });
     t.lit = 10;
     t.light = new THREE.PointLight(0xff7a2a, 50, 14, 1.6);
     t.light.position.set(t.pos.x, t.pos.y + 1.2, t.pos.z);
