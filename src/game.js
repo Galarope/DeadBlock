@@ -113,6 +113,12 @@ export class Game {
   async init() {
     this.setupRenderer();
     this.input = new Input(this.renderer.domElement);
+    // last resort against Ctrl+W outside fullscreen (or in Firefox / Safari): ask before leaving a game in progress
+    addEventListener('beforeunload', (e) => {
+      if (this.state !== 'play') return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
     this.audio = new AudioSys();
     this.bindUI();
 
@@ -397,6 +403,9 @@ export class Game {
     const rs = $('set-retro');
     rs.value = settings.retro;
     rs.onchange = () => { settings.retro = rs.value; saveSettings(); this.applyRetro(); };
+    const fs = $('set-fullscreen');
+    fs.value = settings.fullscreen ? 'on' : 'off';
+    fs.onchange = () => { settings.fullscreen = fs.value === 'on'; saveSettings(); };
     const cs = $('set-cross'), cst = $('set-cstyle'), cc = $('set-ccolor');
     cs.value = settings.crossSize;
     cst.value = settings.crossStyle;
@@ -601,6 +610,7 @@ export class Game {
     this.shopOpen = false;
     this.shop.close();
     this.input.unlock();
+    this.input.exitFullscreen();
     this.zombies.clear();
     this.clearEntities();
     this.closePanel();

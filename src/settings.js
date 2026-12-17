@@ -13,6 +13,7 @@ const defaults = {
   crossColor: '#ffffff',
   map: 'city', // city | docks
   name: '', // co-op name
+  fullscreen: true, // fullscreen in play, so the browser's shortcuts (Ctrl+W...) can be blocked
 };
 
 let stored = {};

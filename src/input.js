@@ -7,11 +7,17 @@ export class Input {
     this.pressed = new Set();
     this.mouse = { left: false, right: false, leftPressed: false, rightPressed: false, dx: 0, dy: 0, wheel: 0 };
     this.locked = false;
+    this.kbLocked = false;
     this.onLockChange = null;
     this.onKey = null; // raw key callback (for menus)
 
     addEventListener('keydown', (e) => {
       if (['Space', 'Tab', 'ArrowUp', 'ArrowDown'].includes(e.code) && document.activeElement === document.body) e.preventDefault();
+      // In play, the keys are the game's: no Ctrl+S / Ctrl+D / Ctrl+R / F5 / Alt menu etc. (F11 and F12 stay the browser's).
+      // Ctrl+W / Ctrl+T / Ctrl+N can only be caught by the keyboard lock, which works in fullscreen.
+      if (this.locked && e.code !== 'F11' && e.code !== 'F12') e.preventDefault();
+      // under the keyboard lock Esc comes to the page instead of releasing the mouse: release it ourselves
+      if (e.code === 'Escape' && this.locked) this.unlock();
       if (e.repeat) return;
       this.keys.add(e.code);
       this.pressed.add(e.code);
@@ -20,6 +26,7 @@ export class Input {
     addEventListener('keyup', (e) => this.keys.delete(e.code));
     addEventListener('mousedown', (e) => {
       if (!this.locked) return;
+      if (e.button > 2) e.preventDefault(); // side buttons: no back / forward navigation
       this.keys.add('Mouse' + e.button);
       this.pressed.add('Mouse' + e.button);
       this.onKey?.('Mouse' + e.button);
@@ -27,6 +34,7 @@ export class Input {
       if (e.button === 2) { this.mouse.right = true; this.mouse.rightPressed = true; }
     });
     addEventListener('mouseup', (e) => {
+      if (this.locked && e.button > 2) e.preventDefault();
       this.keys.delete('Mouse' + e.button);
       if (e.button === 0) this.mouse.left = false;
       if (e.button === 2) this.mouse.right = false;
@@ -45,8 +53,10 @@ export class Input {
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.el;
       if (!this.locked) this.releaseAll();
+      this.syncKeyboardLock();
       this.onLockChange?.(this.locked);
     });
+    document.addEventListener('fullscreenchange', () => this.syncKeyboardLock());
     addEventListener('blur', () => this.releaseAll());
   }
 
@@ -55,7 +65,36 @@ export class Input {
     this.mouse.left = this.mouse.right = false;
   }
 
+  /**
+   * Keyboard lock (Chromium): while the mouse is captured in fullscreen, every key goes to the game,
+   * Ctrl+W, Ctrl+T, Ctrl+Tab included. Released as soon as the mouse is (Esc, pause, shop),
+   * so the menus behave like any page. Holding Esc leaves fullscreen.
+   */
+  syncKeyboardLock() {
+    const kb = navigator.keyboard;
+    if (!kb || !kb.lock) return;
+    const want = this.locked && !!document.fullscreenElement;
+    if (want === this.kbLocked) return;
+    this.kbLocked = want;
+    if (want) kb.lock().catch(() => { this.kbLocked = false; });
+    else kb.unlock();
+  }
+
   lock() {
+    this.capturePointer();
+    // fullscreen too, so the keyboard lock can take the browser's shortcuts (uses the click / key press that led here)
+    const root = document.documentElement;
+    if (settings.fullscreen && !document.fullscreenElement && root.requestFullscreen) {
+      root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    }
+  }
+
+  /** Leave fullscreen (back to the main menu). */
+  exitFullscreen() {
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  }
+
+  capturePointer() {
     try {
       const p = this.el.requestPointerLock({ unadjustedMovement: true });
       if (p && p.catch) {
