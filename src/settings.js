@@ -1,0 +1,129 @@
+const KEY = 'deadblock.settings.v1';
+
+const defaults = {
+  sensitivity: 1.0,
+  fov: 78,
+  volume: 0.8,
+  musicVolume: 0.6,
+  sfxVolume: 1,
+  retro: 'off', // off | ps1 | crt | 8bit
+  quality: 'high', // low | medium | high
+  crossSize: 1, // crosshair scale
+  crossStyle: 'cross', // cross | crossdot | dot | circle
+  crossColor: '#ffffff',
+  map: 'city', // city | docks
+};
+
+let stored = {};
+try {
+  stored = JSON.parse(localStorage.getItem(KEY) || '{}');
+} catch (e) {
+  stored = {};
+}
+
+export const settings = Object.assign({}, defaults, stored);
+if (settings.retro === '8bit') settings.retro = 'dither';
+
+export function saveSettings() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(settings));
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+const BEST_KEY = 'deadblock.best.v1';
+export function loadBest() {
+  try {
+    return JSON.parse(localStorage.getItem(BEST_KEY) || '{"wave":0,"score":0,"kills":0}');
+  } catch (e) {
+    return { wave: 0, score: 0, kills: 0 };
+  }
+}
+export function saveBest(b) {
+  try {
+    localStorage.setItem(BEST_KEY, JSON.stringify(b));
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+/** Apply the crosshair settings (size, style, color) to a .xhair element. */
+export function applyCrosshair(el, gap) {
+  const k = settings.crossSize;
+  el.dataset.style = settings.crossStyle;
+  el.style.setProperty('--len', (11 * k).toFixed(1) + 'px');
+  el.style.setProperty('--th', Math.max(1, Math.round(2 * Math.min(1.25, k + 0.15))) + 'px');
+  el.style.setProperty('--cc', settings.crossColor);
+  if (gap !== undefined) el.style.setProperty('--gap', gap.toFixed(1) + 'px');
+}
+
+// ---------------------------------------------------------------- key bindings
+/** Rebindable actions: [id, label, primary, secondary]. Mouse buttons are 'Mouse0' (left) .. 'Mouse4'. */
+export const ACTIONS = [
+  ['forward', 'Move forward', 'KeyW', 'ArrowUp'],
+  ['back', 'Move back', 'KeyS', 'ArrowDown'],
+  ['left', 'Strafe left', 'KeyA', 'ArrowLeft'],
+  ['right', 'Strafe right', 'KeyD', 'ArrowRight'],
+  ['jump', 'Jump', 'Space', ''],
+  ['sprint', 'Sprint', 'ShiftLeft', 'ShiftRight'],
+  ['crouch', 'Crouch / slide', 'KeyC', 'ControlLeft'],
+  ['fire', 'Fire', 'Mouse0', ''],
+  ['aim', 'Aim / scope', 'Mouse2', ''],
+  ['reload', 'Reload', 'KeyR', ''],
+  ['melee', 'Melee bash', 'KeyV', ''],
+  ['grenade', 'Throw grenade', 'KeyG', ''],
+  ['leanLeft', 'Lean left', 'KeyQ', ''],
+  ['leanRight', 'Lean right', 'KeyE', ''],
+  ['lastWeapon', 'Last weapon', 'KeyX', ''],
+  ['trap', 'Place trap (hold)', 'KeyT', ''],
+  ['trapSwitch', 'Switch trap', 'KeyY', ''],
+  ['armory', 'Armory', 'KeyB', 'Tab'],
+  ['nextWave', 'Start next wave', 'Enter', ''],
+];
+const DEFAULT_KEYS = Object.fromEntries(ACTIONS.map(([id, , a, b]) => [id, [a, b]]));
+// "Last weapon" moved from Q to X when Q/E became lean: move it too if it was never rebound
+if (stored.keys && Array.isArray(stored.keys.lastWeapon) && stored.keys.lastWeapon.join() === 'KeyQ,') stored.keys.lastWeapon = ['KeyX', ''];
+settings.keys = Object.fromEntries(ACTIONS.map(([id]) => {
+  const s = stored.keys && stored.keys[id];
+  return [id, Array.isArray(s) && s.length === 2 ? [...s] : [...DEFAULT_KEYS[id]]];
+}));
+// an action added since the bindings were saved doesn't take a key the player already uses elsewhere
+if (stored.keys) {
+  const used = new Set(ACTIONS.filter(([id]) => stored.keys[id]).flatMap(([id]) => settings.keys[id]).filter(Boolean));
+  for (const [id] of ACTIONS) if (!stored.keys[id]) settings.keys[id] = settings.keys[id].map((c) => (used.has(c) ? '' : c));
+}
+
+export function resetKeys() {
+  for (const [id] of ACTIONS) settings.keys[id] = [...DEFAULT_KEYS[id]];
+  saveSettings();
+}
+
+/** Bind a code to an action slot; the code is taken away from any other action using it. */
+export function bindKey(action, slot, code) {
+  for (const [id] of ACTIONS) {
+    const k = settings.keys[id];
+    for (let i = 0; i < 2; i++) if (code && k[i] === code && !(id === action && i === slot)) k[i] = '';
+  }
+  settings.keys[action][slot] = code;
+  saveSettings();
+}
+
+export const isBound = (action, code) => !!code && settings.keys[action].includes(code);
+
+const NAMES = {
+  Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'Mouse 4', Mouse4: 'Mouse 5',
+  ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift', ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl', AltLeft: 'L-Alt', AltRight: 'R-Alt',
+  ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Space: 'Space', Enter: 'Enter', Tab: 'Tab', Backspace: 'Backspace',
+  CapsLock: 'Caps', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\',
+};
+export function keyLabel(code) {
+  if (!code) return '—';
+  if (NAMES[code]) return NAMES[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'Num ' + code.slice(6);
+  return code;
+}
+/** Label of an action's main key, for UI hints. */
+export const actKey = (action) => keyLabel(settings.keys[action][0] || settings.keys[action][1]);

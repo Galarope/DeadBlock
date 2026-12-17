@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23111%22/%3E%3Ccircle cx=%228%22 cy=%228%22 r=%225%22 fill=%22none%22 stroke=%22%23c22%22 stroke-width=%222%22/%3E%3C/svg%3E" />
+    <title>Dead Block — Zombie Arcade Shooter</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- ============================== HUD -->
+    <div id="hud" class="hidden">
+      <canvas id="scope"></canvas>
+      <div id="hurt"></div>
+      <div id="acid"></div>
+      <div id="lowhp"></div>
+      <div id="dmgind"></div>
+      <div id="cross" class="xhair"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><b></b><u></u></div>
+      <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+      <div id="popups"></div>
+      <div id="cashpops"></div>
+
+      <div id="topleft">
+        <div class="wavebox"><span>WAVE</span><b id="wave">0</b></div>
+        <div id="zleft"></div>
+        <div id="mods"></div>
+      </div>
+      <div id="topright">
+        <div id="cash">$0</div>
+        <div class="scorebox">SCORE <b id="score">0</b></div>
+        <div id="powerups"></div>
+      </div>
+      <div id="killfeed"></div>
+      <div id="combo"></div>
+      <div id="bossbar"><div id="bossname">ABOMINATION</div><div class="track"><div id="bossfill"></div></div></div>
+
+      <div id="banner"><div id="bannertext"></div><div id="bannersub"></div></div>
+      <div id="prompt"></div>
+      <div id="reloadhint"></div>
+
+      <div id="bottomleft">
+        <canvas id="radar" width="170" height="170"></canvas>
+        <div class="hprow"><span class="ico">✚</span><div class="bar"><div id="hpfill"></div></div><b id="hptext">100</b></div>
+        <div class="hprow armor" id="armorrow"><span class="ico">◆</span><div class="bar"><div id="armorfill"></div></div></div>
+        <div class="nades"><span class="ico">●</span> <b id="nades">3</b> <kbd id="nadekey">G</kbd></div>
+        <div id="trapbox"></div>
+      </div>
+      <div id="bottomright">
+        <div id="wbar"></div>
+        <div id="wname"></div>
+        <div id="watts"></div>
+        <div class="ammo"><b id="amag">12</b><span>/</span><em id="ares">∞</em></div>
+      </div>
+    </div>
+
+    <!-- ============================== Armory -->
+    <div id="shop" class="hidden">
+      <div class="shop-head">
+        <div class="shop-title">ARMORY</div>
+        <div class="tabs">
+          <button data-act="tab" data-id="weapons">Weapons</button>
+          <button data-act="tab" data-id="gunsmith">Gunsmith</button>
+          <button data-act="tab" data-id="traps">Traps</button>
+          <button data-act="tab" data-id="supplies">Supplies</button>
+        </div>
+        <div class="shop-right">
+          <div id="shop-wave"></div>
+          <div id="shop-cash">$0</div>
+          <button class="start" id="shop-start" data-act="start">Start wave ▶</button>
+          <button class="close" data-act="close">✕ <kbd id="shopkey">B</kbd></button>
+        </div>
+      </div>
+      <div id="shop-body"></div>
+    </div>
+
+    <!-- ============================== Screens -->
+    <div id="loading" class="screen">
+      <div class="logo">DEAD<span>BLOCK</span></div>
+      <div class="loadbar"><div id="loadfill"></div></div>
+      <p>Loading assets from the three.js &amp; Babylon.js libraries…</p>
+    </div>
+
+    <div id="menu" class="screen hidden">
+      <div class="logo">DEAD<span>BLOCK</span></div>
+      <p class="tag">Arcade zombie survival. Hold the block. Kill the horde.</p>
+      <div class="menu-buttons">
+        <button class="big" data-ui="play">PLAY</button>
+        <button data-ui="records">Records</button>
+        <button data-ui="controls">Controls</button>
+        <button data-ui="settings">Settings</button>
+      </div>
+      <div id="menu-records"></div>
+    </div>
+
+    <div id="mapsel" class="screen hidden dim">
+      <h2>CHOOSE YOUR GROUND</h2>
+      <div class="maps">
+        <button class="mapcard" data-ui="map" data-map="city">
+          <svg viewBox="0 0 320 170" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="skyA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#03050b"/><stop offset="1" stop-color="#1c2638"/></linearGradient>
+              <radialGradient id="fireA" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff9a40" stop-opacity=".9"/><stop offset="1" stop-color="#ff6a20" stop-opacity="0"/></radialGradient>
+            </defs>
+            <rect width="320" height="170" fill="url(#skyA)"/>
+            <circle cx="250" cy="34" r="13" fill="#e8eeff"/><circle cx="250" cy="34" r="30" fill="#aabfff" opacity=".12"/>
+            <path d="M0 170V70h34V52h30v30h22V40h40v44h18V60h26v38h30V48h36v36h20V66h28v104z" fill="#0a0d14"/>
+            <g fill="#ffc070"><rect x="44" y="62" width="5" height="7"/><rect x="100" y="52" width="5" height="7"/><rect x="108" y="70" width="5" height="7"/><rect x="190" y="72" width="5" height="7"/><rect x="232" y="60" width="5" height="7"/><rect x="222" y="78" width="5" height="7" fill="#9ab8ff"/><rect x="290" y="80" width="5" height="7"/></g>
+            <text x="150" y="112" fill="#ff3b5c" font-size="13" font-weight="700" font-family="Bahnschrift,Arial">MOTEL</text>
+            <path d="M0 170l120-44h80l120 44z" fill="#151820"/><path d="M158 128h4l6 42h-16z" fill="#b8962a" opacity=".7"/>
+            <ellipse cx="80" cy="150" rx="40" ry="16" fill="url(#fireA)"/><rect x="66" y="140" width="30" height="10" rx="3" fill="#1c1a18"/>
+          </svg>
+          <div class="mtext"><b>DEAD BLOCK</b><span>Ruined downtown crossroads</span><p>Tight streets, alleys and a fenced parking lot. Burning wrecks, flickering neon.</p></div>
+        </button>
+        <button class="mapcard" data-ui="map" data-map="docks">
+          <svg viewBox="0 0 320 170" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="skyB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#020406"/><stop offset="1" stop-color="#1a2a30"/></linearGradient>
+              <radialGradient id="sodB" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff9a40" stop-opacity=".55"/><stop offset="1" stop-color="#ff9a40" stop-opacity="0"/></radialGradient>
+              <pattern id="rainB" width="12" height="18" patternUnits="userSpaceOnUse" patternTransform="rotate(12)"><path d="M3 0v8" stroke="#8aa0b8" stroke-width=".8" opacity=".45"/><path d="M9 9v7" stroke="#8aa0b8" stroke-width=".8" opacity=".35"/></pattern>
+            </defs>
+            <rect width="320" height="170" fill="url(#skyB)"/>
+            <path d="M190 120V28h6v92zM230 120V28h6v92zM180 26h140v8H180zM40 34h200v6H40z" fill="#16130c"/>
+            <path d="M196 60l34-26M230 60l-34-26" stroke="#16130c" stroke-width="3"/>
+            <circle cx="183" cy="24" r="2.5" fill="#ff3020"/><circle cx="318" cy="24" r="2.5" fill="#ff3020"/>
+            <path d="M0 132h150v-26h20v-12h14v38h136v38H0z" fill="#0b1014"/>
+            <g><rect x="10" y="118" width="58" height="16" fill="#5a1e16"/><rect x="10" y="102" width="58" height="16" fill="#1a3a56"/><rect x="74" y="118" width="58" height="16" fill="#2a4a2c"/><rect x="200" y="122" width="58" height="16" fill="#8a4a16"/><rect x="200" y="106" width="58" height="16" fill="#4a4e54"/><rect x="262" y="122" width="58" height="16" fill="#5a1e36"/></g>
+            <ellipse cx="150" cy="150" rx="70" ry="22" fill="url(#sodB)"/><path d="M148 150V94h4v56z" fill="#0b1014"/><rect x="140" y="90" width="20" height="5" fill="#ffb060"/>
+            <rect width="320" height="170" fill="url(#rainB)"/>
+          </svg>
+          <div class="mtext"><b>HARBOR 9</b><span>Container port in the rain</span><p>Open quay, container mazes, a gantry crane and a moored freighter. Long sightlines, sodium lights.</p></div>
+        </button>
+        <button class="mapcard" data-ui="map" data-map="mall">
+          <svg viewBox="0 0 320 170" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="skyC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05060c"/><stop offset="1" stop-color="#1a1826"/></linearGradient>
+              <linearGradient id="beamC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a8bcff" stop-opacity=".35"/><stop offset="1" stop-color="#a8bcff" stop-opacity="0"/></linearGradient>
+            </defs>
+            <rect width="320" height="170" fill="url(#skyC)"/>
+            <path d="M110 0h100l40 170H70z" fill="url(#beamC)"/>
+            <rect x="0" y="0" width="320" height="10" fill="#0c0c12"/><g stroke="#2a2a34" stroke-width="2"><path d="M110 0v10M160 0v10M210 0v10"/></g>
+            <rect x="0" y="78" width="320" height="8" fill="#22222a"/><rect x="0" y="85" width="320" height="2" fill="#cfe0ff" opacity=".7"/>
+            <g fill="#0e0e14"><rect x="0" y="20" width="96" height="58"/><rect x="224" y="20" width="96" height="58"/><rect x="0" y="96" width="96" height="74"/><rect x="224" y="96" width="96" height="74"/></g>
+            <text x="10" y="38" fill="#40c8ff" font-size="11" font-weight="700" font-family="Bahnschrift,Arial">MEGABYTE</text>
+            <text x="236" y="38" fill="#ff4ab4" font-size="11" font-weight="700" font-family="Bahnschrift,Arial">LUXE</text>
+            <text x="12" y="114" fill="#ffd060" font-size="11" font-weight="700" font-family="Bahnschrift,Arial">PAGE TURNER</text>
+            <text x="240" y="114" fill="#6aff6a" font-size="11" font-weight="700" font-family="Bahnschrift,Arial">TOY BOX</text>
+            <path d="M118 170l34-84h16l-34 84z" fill="#2a2c32"/><g stroke="#45484e" stroke-width="2"><path d="M124 160h20M128 150h20M132 140h20M136 130h20M140 120h20M144 110h20M148 100h20"/></g>
+            <path d="M96 72h128v6H96z" fill="#8ab0c8" opacity=".35"/>
+            <ellipse cx="196" cy="152" rx="24" ry="6" fill="#0a1418"/><rect x="192" y="132" width="8" height="20" fill="#3a3a40"/>
+          </svg>
+          <div class="mtext"><b>NORTHGATE MALL</b><span>Two floors, one atrium</span><p>Shops on two levels, broken escalators, a bridge over the atrium, a food court, a cinema and an arcade.</p></div>
+        </button>
+      </div>
+      <div class="menu-buttons row"><button data-ui="mapback">Back</button></div>
+    </div>
+
+    <div id="pause" class="screen hidden dim">
+      <h2>PAUSED</h2>
+      <div class="menu-buttons">
+        <button class="big" data-ui="resume">RESUME</button>
+        <button data-ui="controls">Controls</button>
+        <button data-ui="settings">Settings</button>
+        <button data-ui="quit">Quit to menu</button>
+      </div>
+    </div>
+
+    <div id="gameover" class="screen hidden dim">
+      <h2 class="red">YOU DIED</h2>
+      <div id="go-stats"></div>
+      <p id="go-best"></p>
+      <div class="menu-buttons row">
+        <button class="big" data-ui="again">PLAY AGAIN</button>
+        <button data-ui="menu">Main menu</button>
+      </div>
+    </div>
+
+    <div id="panels" class="hidden">
+      <div class="panel hidden" id="panel-settings">
+        <h3>Settings</h3>
+        <label>Mouse sensitivity <span id="val-sens"></span><input type="range" id="set-sens" min="0.2" max="3" step="0.05" /></label>
+        <label>Field of view <span id="val-fov"></span><input type="range" id="set-fov" min="60" max="100" step="1" /></label>
+        <label>Master volume <span id="val-vol"></span><input type="range" id="set-vol" min="0" max="1" step="0.05" /></label>
+        <div class="row2">
+          <label>Music <span id="val-music"></span><input type="range" id="set-music" min="0" max="1" step="0.05" /></label>
+          <label>Effects <span id="val-sfx"></span><input type="range" id="set-sfx" min="0" max="1" step="0.05" /></label>
+        </div>
+        <label>Crosshair size <span id="val-cross"></span><input type="range" id="set-cross" min="0.3" max="1.6" step="0.05" /></label>
+        <div class="row2">
+          <label>Crosshair style
+            <select id="set-cstyle">
+              <option value="cross">Cross</option>
+              <option value="crossdot">Cross + dot</option>
+              <option value="dot">Dot only</option>
+              <option value="circle">Circle</option>
+            </select>
+          </label>
+          <label>Crosshair color
+            <select id="set-ccolor">
+              <option value="#ffffff">White</option>
+              <option value="#5dff6a">Green</option>
+              <option value="#3ae8ff">Cyan</option>
+              <option value="#ffe03a">Yellow</option>
+              <option value="#ff4a4a">Red</option>
+              <option value="#ff5cf0">Magenta</option>
+            </select>
+          </label>
+        </div>
+        <div id="cross-preview"><div class="xhair" id="cross-pv"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><b></b><u></u></div></div>
+        <label>Graphics quality
+          <select id="set-quality">
+            <option value="high">High (bloom + shadows)</option>
+            <option value="medium">Medium (shadows)</option>
+            <option value="low">Low (fastest)</option>
+          </select>
+        </label>
+        <label>Graphics style
+          <select id="set-retro">
+            <option value="off">Modern</option>
+            <option value="ps1">Retro 90s (low-res, wobbly 3D)</option>
+            <option value="crt">Retro 90s + CRT screen</option>
+            <option value="dither">Retro dithered (few colors)</option>
+            <option value="toon">Cartoon (cel shading + outlines)</option>
+          </select>
+        </label>
+        <button data-ui="back">Done</button>
+      </div>
+      <div class="panel hidden wide" id="panel-records">
+        <h3>Records</h3>
+        <div id="records-body"></div>
+        <button data-ui="back">Done</button>
+      </div>
+      <div class="panel hidden" id="panel-controls">
+        <h3>Controls</h3>
+        <p class="hint">Click a key to change it, then press the new key or mouse button. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> clears it.</p>
+        <div class="binds" id="binds"></div>
+        <div class="keys fixed">
+          <div><kbd>Mouse</kbd> Look · <kbd>1</kbd>–<kbd>7</kbd> / <kbd>Wheel</kbd> Switch weapon · <kbd>Esc</kbd> Pause</div>
+        </div>
+        <div class="row2"><button data-ui="resetkeys">Reset defaults</button><button data-ui="back">Done</button></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
