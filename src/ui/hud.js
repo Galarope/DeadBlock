@@ -311,9 +311,9 @@ export class HUD {
     this.set('wave', g.wave, (v) => (e.wave.textContent = v));
     const zl = g.phase === 'wave' ? g.zombiesRemaining() : -1;
     const rd = g.coop.active ? g.coop.readyText() : '';
-    this.set('zl', zl + '|' + g.phase + '|' + Math.ceil(g.intermissionT) + rd, () => {
+    this.set('zl', zl + '|' + g.phase + rd, () => {
       if (g.phase === 'wave') e.zleft.innerHTML = `<b>${zl}</b> zombies left`;
-      else if (g.phase === 'intermission') e.zleft.innerHTML = `Next wave in <b>${Math.ceil(g.intermissionT)}</b>s` + rd;
+      else if (g.phase === 'intermission') e.zleft.innerHTML = `<b>Break</b> · press <b>${actKey('nextWave')}</b> ${g.coop.active ? 'when ready' : 'to start wave ' + (g.wave + 1)}` + rd;
       else e.zleft.textContent = '';
     });
     this.set('nades', g.grenades + actKey('grenade'), () => { e.nades.textContent = g.grenades; e.nadekey.textContent = actKey('grenade'); });

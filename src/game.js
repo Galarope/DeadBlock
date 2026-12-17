@@ -91,7 +91,6 @@ export class Game {
     this.combo = 0;
     this.comboT = 0;
     this.lastKillT = -9;
-    this.intermissionT = 0;
     this.toSpawn = 0;
     this.spawnT = 0;
     this.bossPending = false;
@@ -656,7 +655,6 @@ export class Game {
     this.state = 'play';
     this.paused = false;
     this.phase = 'intermission';
-    this.intermissionT = this.coop.active ? 30 : 12;
     this.remainingNet = 0;
     this.pickupSeq = 0;
     this.zombies.puppet = this.coop.client;
@@ -733,7 +731,6 @@ export class Game {
     this.phase = 'intermission';
     this.setMods(noMods());
     this.powerups.bloodlust = 0;
-    this.intermissionT = this.coop.active ? 40 : 30;
     if (this.player.dead) this.player.respawn();
     this.cash += bonus;
     this.stats.earned += bonus;
@@ -776,14 +773,8 @@ export class Game {
   }
 
   updateDirector(dt) {
-    if (this.phase === 'intermission') {
-      if (!this.shopOpen || this.coop.active) this.intermissionT -= dt;
-      if (this.intermissionT <= 0) {
-        if (this.shopOpen) this.closeShop();
-        this.startWave();
-      }
-      return;
-    }
+    // no timer between waves: the next one starts when the player (every player in co-op) is ready
+    if (this.phase === 'intermission') return;
     const n = this.wave;
     const M = this.mods;
     const scales = { hpScale: (1 + (n - 1) * 0.12) * M.hp, speedScale: (1 + Math.min(0.35, (n - 1) * 0.025)) * M.speed, dmgScale: (1 + (n - 1) * 0.05) * M.dmg, attackScale: M.attack };
@@ -1563,9 +1554,7 @@ export class Game {
     }
     this.zombies.update(dt);
     this.traps.update(dt);
-    if (this.coop.client) {
-      if (this.phase === 'intermission') this.intermissionT = Math.max(0, this.intermissionT - dt);
-    } else if (this.targets().some((t) => !t.dead)) this.updateDirector(dt);
+    if (!this.coop.client && this.targets().some((t) => !t.dead)) this.updateDirector(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
 
@@ -1632,7 +1621,7 @@ export class Game {
     this.hud.update(dt);
     if (this.shopOpen && Math.floor(this.time * 2) !== this._shopTick) {
       this._shopTick = Math.floor(this.time * 2);
-      $('shop-wave').textContent = `Wave ${this.wave + 1} in ${Math.ceil(this.intermissionT)}s`;
+      $('shop-wave').innerHTML = this.shop.waveText();
     }
 
     if (p.dead && this.deathTimer !== undefined) {

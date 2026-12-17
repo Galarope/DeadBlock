@@ -371,7 +371,6 @@ export class Coop {
         for (const row of m.z) Z.applySnap(row, now);
         if (m.h) {
           g.phase = m.ph ? 'wave' : 'intermission';
-          if (Math.abs(g.intermissionT - m.it) > 1) g.intermissionT = m.it;
           g.remainingNet = m.rem;
           this.readyN = m.rd.length;
           this.ready = new Set(m.rd);
@@ -589,7 +588,7 @@ export class Coop {
       const rows = g.zombies.alive.map((z) => g.zombies.snapRow(z));
       for (let i = 0; i === 0 || i < rows.length; i += SNAP_CHUNK) {
         const m = { t: 'snap', z: rows.slice(i, i + SNAP_CHUNK) };
-        if (i === 0) Object.assign(m, { h: 1, ph: g.phase === 'wave' ? 1 : 0, it: Math.round(g.intermissionT * 10) / 10, rem: g.zombiesRemaining(), rd: [...this.ready] });
+        if (i === 0) Object.assign(m, { h: 1, ph: g.phase === 'wave' ? 1 : 0, rem: g.zombiesRemaining(), rd: [...this.ready] });
         this.emit(m, true);
       }
     }

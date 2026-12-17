@@ -220,12 +220,19 @@ export class Shop {
     box.innerHTML = barsHTML(w.stats, computeStats(this.smithId, lo, this.g.player.perks, masteryBonus(this.smithId)));
   }
 
+  /** Line under the cash: which wave comes next (and who is ready in co-op). */
+  waveText() {
+    const g = this.g;
+    if (g.phase !== 'intermission') return '';
+    return `Wave ${g.wave + 1} starts when ${g.coop.active ? 'everyone is' : 'you are'} ready` + (g.coop.active ? g.coop.readyText() : '');
+  }
+
   render() {
     if (!this.isOpen) return;
     const g = this.g;
     $('shop-cash').textContent = '$' + g.cash.toLocaleString();
-    $('shop-wave').textContent = g.phase === 'intermission' ? `Wave ${g.wave + 1} in ${Math.ceil(g.intermissionT)}s` : '';
-    $('shop-start').textContent = `Start wave ${g.wave + 1} ▶`;
+    $('shop-wave').innerHTML = this.waveText();
+    $('shop-start').textContent = g.coop.active ? `Ready for wave ${g.wave + 1} ▶` : `Start wave ${g.wave + 1} ▶`;
     for (const el of this.root.querySelectorAll('.tabs [data-act=tab]')) el.classList.toggle('on', el.dataset.id === this.tab);
     if (this.tab === 'weapons') this.renderWeapons();
     else if (this.tab === 'gunsmith') this.renderSmith();
