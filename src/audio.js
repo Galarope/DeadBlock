@@ -110,10 +110,32 @@ function renderShot(p, sr, suppressed) {
   return out;
 }
 
+/**
+ * Voice budget. Every sound claims a slot in its category before it builds any node, so a
+ * firefight can't pile up hundreds of live nodes and overload the audio thread (crackles, dropouts).
+ * max: concurrent voices · gap: min seconds between two starts (collapses shotgun pellets etc.)
+ * steal: cut the oldest voice instead of dropping the new one · low: dropped first when the mix is crowded
+ */
+const VOICES = {
+  shot: { max: 10, steal: true },
+  rshot: { max: 8, steal: true },
+  boom: { max: 4, gap: 0.04, steal: true },
+  hit: { max: 4, gap: 0.035 },
+  kill: { max: 3, gap: 0.05 },
+  melee: { max: 3, gap: 0.04 },
+  zap: { max: 3, gap: 0.06 },
+  big: { max: 3 },
+  impact: { max: 4, gap: 0.04, low: true },
+  gore: { max: 3, gap: 0.06, low: true },
+  zombie: { max: 6, gap: 0.05, low: true },
+  misc: { max: 6, gap: 0.03, low: true },
+};
+const BUSY = 36; // live voices above which 'low' sounds are skipped
+
 export class AudioSys {
   constructor() {
     this.ctx = null;
-    this.lastGroan = 0;
+    this.voices = {};
   }
 
   init() {
@@ -123,7 +145,12 @@ export class AudioSys {
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    const c = (this.ctx = new AC());
+    // 'balanced' gives the audio thread a slightly bigger buffer: far fewer underruns for a few ms of latency
+    let c;
+    try { c = new AC({ latencyHint: 'balanced' }); } catch { c = new AC(); }
+    this.ctx = c;
+    // the OS can suspend/interrupt the context (device change, focus): try to come back on our own
+    c.onstatechange = () => { if (c.state !== 'running' && c.state !== 'closed') c.resume().catch(() => {}); };
     this.master = c.createGain();
     this.master.gain.value = settings.volume;
     const comp = c.createDynamicsCompressor();
@@ -132,7 +159,18 @@ export class AudioSys {
     comp.ratio.value = 5;
     comp.attack.value = 0.003;
     comp.release.value = 0.25;
-    this.master.connect(comp).connect(c.destination);
+    // the compressor adds automatic make-up gain, so a dense mix can exceed 0 dBFS and hard-clip:
+    // finish with a soft clipper (input halved, curve maps [-2, 2] smoothly onto [-1, 1])
+    const pre = c.createGain();
+    pre.gain.value = 0.5;
+    const clip = c.createWaveShaper();
+    const n = 2048, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = ((i / (n - 1)) * 2 - 1) * 2, a = Math.abs(x);
+      curve[i] = Math.sign(x) * (a < 0.8 ? a : 0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2));
+    }
+    clip.curve = curve;
+    this.master.connect(comp).connect(pre).connect(clip).connect(c.destination);
 
     // effects and music get their own volume; both feed the master
     this.fx = c.createGain();
@@ -211,6 +249,38 @@ export class AudioSys {
       l.setPosition(p.x, p.y, p.z);
       l.setOrientation(f.x, f.y, f.z, 0, 1, 0);
     }
+  }
+
+  /** Claim a voice slot (see VOICES). Returns the voice record, or null if the sound should be skipped. */
+  claim(cat, dur) {
+    const now = this.ctx.currentTime, rule = VOICES[cat];
+    let live = 0;
+    for (const k in this.voices) {
+      const v = this.voices[k];
+      if (v.list.length) v.list = v.list.filter((x) => x.end > now);
+      live += v.list.length;
+    }
+    const v = (this.voices[cat] ||= { list: [], last: -1 });
+    if (rule.gap && now - v.last < rule.gap) return null;
+    if (rule.low && live >= BUSY) return null;
+    if (v.list.length >= rule.max) {
+      if (!rule.steal) return null;
+      this.release(v.list.shift(), now);
+    }
+    const voice = { end: now + dur, src: null, g: null };
+    v.list.push(voice);
+    v.last = now;
+    return voice;
+  }
+
+  /** Fade a stolen voice out fast (no click) and stop its source. */
+  release(voice, now) {
+    if (!voice.src || !voice.g) return;
+    try {
+      voice.g.gain.cancelScheduledValues(now);
+      voice.g.gain.setTargetAtTime(0, now, 0.012);
+      voice.src.stop(now + 0.07);
+    } catch { /* already stopped */ }
   }
 
   /** Output chain: gain -> (panner) -> sfx (+ optional reverb send). */
@@ -317,27 +387,33 @@ export class AudioSys {
     setTimeout(step, 300);
   }
 
-  playBuffer(buf, vol, pos, reverb, rate = 1) {
+  /** Play a buffer under a voice slot of category cat (dropped if the category is full and can't steal). */
+  playBuffer(cat, buf, vol, pos, reverb, rate = 1) {
+    const voice = this.claim(cat, buf.duration / rate);
+    if (!voice) return null;
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
-    src.connect(this.out(vol, pos, reverb));
+    const g = this.out(vol, pos, reverb);
+    src.connect(g);
     src.start();
+    voice.src = src;
+    voice.g = g;
     return src;
   }
 
   shot(kind, suppressed = false, pos = null) {
     if (!this.ok) return;
-    if (kind === 'tesla') return this.zap(pos);
+    if (kind === 'tesla') return this.zap(pos, 1, pos ? 'rshot' : 'shot');
     const p = SHOT[kind] || SHOT.rifle;
     const buf = this.shotBuffer(SHOT[kind] ? kind : 'rifle', suppressed);
-    this.playBuffer(buf, p.vol * (suppressed ? 0.55 : 1) * rand(0.92, 1.05), pos, suppressed ? 0.05 : 0.16, rand(0.96, 1.04));
+    this.playBuffer(pos ? 'rshot' : 'shot', buf, p.vol * (suppressed ? 0.55 : 1) * rand(0.92, 1.05), pos, suppressed ? 0.05 : 0.16, rand(0.96, 1.04));
   }
 
   /** Sentry turret burst (positional). */
   turret(pos) {
     if (!this.ok) return;
-    this.playBuffer(this.shotBuffer('smg', false), 0.3, pos, 0.2, rand(1.12, 1.22));
+    this.playBuffer('rshot', this.shotBuffer('smg', false), 0.3, pos, 0.2, rand(1.12, 1.22));
   }
 
   dryFire() {
@@ -454,15 +530,15 @@ export class AudioSys {
   }
 
   arrowHit(pos, flesh = true) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('misc', 0.1)) return;
     const d = this.out(0.5, pos);
     if (flesh) this.noise1({ dur: 0.1, freq: 700, freqEnd: 150, vol: 0.8, dest: d });
     else { this.thud(this.ctx.currentTime, 0.3, 240); this.noise1({ dur: 0.05, type: 'bandpass', freq: 1800, q: 3, vol: 0.5, dest: d }); }
   }
 
   /** Electric arc: crackle bursts over a buzzing sawtooth. */
-  zap(pos = null, vol = 1) {
-    if (!this.ok) return;
+  zap(pos = null, vol = 1, cat = 'zap') {
+    if (!this.ok || !this.claim(cat, 0.25)) return;
     const t = this.ctx.currentTime;
     const d = this.out(0.55 * vol, pos, 0.3);
     this.tone({ t, dur: 0.22, type: 'sawtooth', freq: 95, freqEnd: 60, vol: 0.45, dest: d });
@@ -480,7 +556,7 @@ export class AudioSys {
 
   // ---------------------------------------------------------------- impacts
   hit(head) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('hit', 0.18)) return;
     const t = this.ctx.currentTime;
     const d = this.out(0.5);
     this.noise1({ t, dur: 0.09, freq: 900, freqEnd: 200, vol: 0.7, dest: d });
@@ -491,13 +567,13 @@ export class AudioSys {
   }
 
   killConfirm() {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('kill', 0.12)) return;
     const d = this.out(0.25);
     this.tone({ dur: 0.12, type: 'triangle', freq: 1300, vol: 0.25, dest: d });
   }
 
   impact(pos, metal = false) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('impact', 0.12)) return;
     const d = this.out(0.35, pos);
     this.noise1({ dur: 0.05, type: 'bandpass', freq: metal ? 3500 : 1500, q: 2, vol: 0.6, dest: d });
     if (metal) this.tone({ dur: 0.12, type: 'triangle', freq: rand(2500, 3500), vol: 0.08, dest: d });
@@ -507,7 +583,7 @@ export class AudioSys {
     if (!this.ok) return;
     const t = this.ctx.currentTime;
     const small = big < 0.6;
-    this.playBuffer(this.shotBuffer(small ? 'boomSmall' : 'boom', false), (small ? 1.1 : 1.6) * Math.max(big, 0.5), pos, 0.35, rand(0.9, 1.05));
+    if (!this.playBuffer('boom', this.shotBuffer(small ? 'boomSmall' : 'boom', false), (small ? 1.1 : 1.6) * Math.max(big, 0.5), pos, 0.35, rand(0.9, 1.05))) return;
     // debris rattling down
     const d = this.out(0.25 * big, pos);
     this.noise1({ t: t + 0.15, dur: 0.9, type: 'bandpass', freq: 2500, freqEnd: 900, q: 0.7, vol: 0.5, attack: 0.2, dest: d });
@@ -515,7 +591,7 @@ export class AudioSys {
 
   /** Rifle butt connecting with a body: dull thump + crunch. */
   meleeHit(pos) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('melee', 0.12)) return;
     const t = this.ctx.currentTime;
     const d = this.out(0.8, pos, 0.1);
     this.tone({ t, dur: 0.12, freq: 120, freqEnd: 55, vol: 0.9, attack: 0.002, dest: d });
@@ -530,7 +606,7 @@ export class AudioSys {
   }
 
   bounce(pos) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('misc', 0.08)) return;
     const d = this.out(0.4, pos);
     this.tone({ dur: 0.08, type: 'triangle', freq: rand(500, 700), freqEnd: 300, vol: 0.4, dest: d });
   }
@@ -538,9 +614,14 @@ export class AudioSys {
   // ---------------------------------------------------------------- zombies
   groan(pos, pitch = 1, len = 1) {
     if (!this.ok) return;
+    const dur = rand(0.8, 1.6) * len;
+    if (this.claim('zombie', dur)) this.voiceGroan(pos, pitch, dur);
+  }
+
+  /** The groan synth itself (no voice claim: callers handle that). */
+  voiceGroan(pos, pitch, dur) {
     const c = this.ctx;
     const t = c.currentTime;
-    const dur = rand(0.8, 1.6) * len;
     const d = this.out(0.55, pos, 0.25);
     const o = c.createOscillator();
     o.type = 'sawtooth';
@@ -571,7 +652,7 @@ export class AudioSys {
 
   /** Screamer shriek: a harsh, wavering high formant with a noisy breath. */
   scream(pos) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('big', 1.3)) return;
     const c = this.ctx, t = c.currentTime, dur = 1.3;
     const d = this.out(1.0, pos, 0.5);
     const o = c.createOscillator();
@@ -602,7 +683,7 @@ export class AudioSys {
 
   /** Spitter hawking up a glob of acid. */
   spit(pos) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('misc', 0.35)) return;
     const t = this.ctx.currentTime;
     const d = this.out(0.6, pos, 0.15);
     this.noise1({ t, dur: 0.25, type: 'bandpass', freq: 500, freqEnd: 1400, q: 3, vol: 0.8, attack: 0.12, dest: d });
@@ -612,7 +693,7 @@ export class AudioSys {
 
   /** Acid splashing and sizzling. */
   splat(pos, big = 1) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('misc', 0.95)) return;
     const t = this.ctx.currentTime;
     const d = this.out(0.6 * big, pos, 0.1);
     this.noise1({ t, dur: 0.12, type: 'lowpass', freq: 1200, freqEnd: 300, vol: 0.9, dest: d });
@@ -621,9 +702,9 @@ export class AudioSys {
 
   /** Big boss roar (charge telegraph / summon). */
   roar(pos, pitch = 0.5) {
-    if (!this.ok) return;
-    this.groan(pos, pitch, 2.2);
-    this.groan(pos, pitch * 1.26, 2);
+    if (!this.ok || !this.claim('big', 3.5)) return;
+    this.voiceGroan(pos, pitch, rand(0.8, 1.6) * 2.2);
+    this.voiceGroan(pos, pitch * 1.26, rand(0.8, 1.6) * 2);
     const t = this.ctx.currentTime;
     const d = this.out(0.7, pos, 0.4);
     this.noise1({ t, dur: 1.4, type: 'lowpass', freq: 700, freqEnd: 200, vol: 0.6, attack: 0.15, dest: d });
@@ -631,20 +712,22 @@ export class AudioSys {
 
   zombieAttack(pos, pitch = 1) {
     if (!this.ok) return;
-    this.groan(pos, pitch * 1.4, 0.45);
+    const dur = rand(0.8, 1.6) * 0.45;
+    if (!this.claim('zombie', dur)) return;
+    this.voiceGroan(pos, pitch * 1.4, dur);
     const d = this.out(0.5, pos);
     this.noise1({ dur: 0.18, type: 'bandpass', freq: 800, freqEnd: 300, q: 1, vol: 0.6, dest: d });
   }
 
   zombieDie(pos, pitch = 1) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('zombie', 0.5)) return;
     const d = this.out(0.5, pos);
     this.tone({ dur: 0.5, type: 'sawtooth', freq: 140 * pitch, freqEnd: 50, vol: 0.18, dest: d });
     this.noise1({ dur: 0.25, freq: 600, freqEnd: 100, vol: 0.5, dest: d });
   }
 
   gore(pos) {
-    if (!this.ok) return;
+    if (!this.ok || !this.claim('gore', 0.3)) return;
     const d = this.out(0.7, pos);
     this.noise1({ dur: 0.3, type: 'lowpass', freq: 1400, freqEnd: 150, vol: 0.9, dest: d });
     this.noise1({ dur: 0.15, type: 'bandpass', freq: 400, q: 2, vol: 0.9, dest: d });
