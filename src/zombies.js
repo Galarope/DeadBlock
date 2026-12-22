@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BUMP } from './gfx/materials.js';
 import { retroPatch } from './retro.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { rand, pick, clamp, damp, raySphere, rayCapsule, radialTexture } from './util.js';
@@ -15,12 +16,12 @@ const MODEL_ANIMS = {
 };
 
 export const ZTYPES = {
-  walker: { name: 'Walker', models: ['xbot', 'girl'], hp: 100, speed: [1.0, 1.65], dmg: 12, height: [1.68, 1.92], anim: 'walk', reward: 60, range: 1.35, arms: 1, pitch: 1, eye: 0xffb030 },
+  walker: { name: 'Walker', models: ['xbot'], hp: 100, speed: [1.0, 1.65], dmg: 12, height: [1.68, 1.92], anim: 'walk', reward: 60, range: 1.35, arms: 1, pitch: 1, eye: 0xffb030 },
   runner: { name: 'Runner', models: ['xbot'], hp: 70, speed: [4.1, 5.0], dmg: 9, height: [1.65, 1.8], anim: 'run', reward: 80, range: 1.35, arms: 0.3, pitch: 1.25, eye: 0xff2020 },
   brute: { name: 'Brute', models: ['soldier'], hp: 520, speed: [1.35, 1.55], rage: 3.8, dmg: 30, height: [2.25, 2.4], anim: 'walk', reward: 250, range: 1.95, arms: 1, pitch: 0.7, noFlinch: true, eye: 0xff2010 },
   bloater: { name: 'Bloater', models: ['xbot'], hp: 180, speed: [1.0, 1.25], dmg: 15, height: [1.85, 1.95], widen: 1.55, anim: 'walk', reward: 120, range: 1.45, arms: 1, pitch: 0.85, explodes: true, eye: 0x9cff30 },
   ghoul: { name: 'Ghoul', models: ['xbot'], hp: 60, speed: [3.3, 3.9], dmg: 8, height: [1.6, 1.72], anim: 'run', reward: 90, range: 1.3, arms: 0.7, pitch: 1.5, eye: 0xd8f4ff, hunch: true, lunge: true, agile: true },
-  spitter: { name: 'Spitter', models: ['xbot', 'girl'], hp: 110, speed: [1.35, 1.65], dmg: 9, height: [1.72, 1.86], anim: 'walk', reward: 140, range: 1.35, arms: 0.7, pitch: 1.1, eye: 0xc8ff20, spit: true, keep: 13 },
+  spitter: { name: 'Spitter', models: ['xbot'], hp: 110, speed: [1.35, 1.65], dmg: 9, height: [1.72, 1.86], anim: 'walk', reward: 140, range: 1.35, arms: 0.7, pitch: 1.1, eye: 0xc8ff20, spit: true, keep: 13 },
   screamer: { name: 'Screamer', models: ['girl'], hp: 95, speed: [1.6, 1.9], dmg: 8, height: [1.72, 1.8], anim: 'walk', reward: 160, range: 1.35, arms: 0.5, pitch: 1.6, eye: 0xd040ff, scream: true, keep: 11 },
   boss: { name: 'Abomination', models: ['soldier'], hp: 4200, speed: [1.75, 1.75], rage: 3.7, dmg: 45, height: [3.6, 3.6], anim: 'walk', reward: 1500, range: 2.9, arms: 1, pitch: 0.5, noFlinch: true, boss: true, eye: 0xff0000 },
   butcher: { name: 'The Butcher', models: ['xbot'], hp: 3600, speed: [2.0, 2.0], rage: 3.2, dmg: 40, height: [3.2, 3.2], widen: 1.25, anim: 'walk', reward: 1600, range: 2.6, arms: 1, pitch: 0.55, noFlinch: true, boss: true, eye: 0xff3010, charge: true },
@@ -208,6 +209,10 @@ const SKIN_FRAG = `
     float drip = (1.0 - smoothstep(0.004, 0.012, abs(bp.x - 0.01 * sin(bp.y * 90.0)) )) * step(0.86, bp.y) * step(bp.y, 0.9);
     col = mix(col, vec3(0.2, 0.01, 0.01), drip * 0.8);
   }
+  // relief: folds and weave on the clothes, swollen veins and pits on the skin, wet clots of blood
+  float fold = znoise(vec3(bp.x * 34.0, bp.y * 13.0 + n1 * 3.0, bp.z * 34.0));
+  float relief = mix((n2 * 0.9 - rotP * 0.5) * uRot, fold * 1.9 + znoise(bp * vec3(110.0, 170.0, 110.0)) * 0.22 + 0.9, cloth) * 0.0021 + blood * 0.0008 * (0.6 + n2);
+  relief *= smoothstep(9.0, 3.0, length(vViewPosition)); // finer than a pixel further away
   diffuseColor.rgb = col;
 `;
 
@@ -222,17 +227,17 @@ function applyZombieSkin(mat, fr, p) {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = SKIN_GLSL + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       { vec3 d = position - uBase; vB = vec3(dot(d, uSide), dot(d, uUp), dot(d, uFwd)) * uInvH; }`);
-    sh.fragmentShader = SKIN_GLSL + sh.fragmentShader
+    sh.fragmentShader = SKIN_GLSL + BUMP + sh.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + SKIN_FRAG)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(max(roughnessFactor, 0.92), 0.3, blood);')
-;
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(mix(max(roughnessFactor, 0.62), 0.95, cloth), 0.22, blood);')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  normal = heightBump(-vViewPosition, normal, relief);');
     retroPatch(sh, mat);
   };
   mat.customProgramCacheKey = () => 'zombieSkin';
   mat.userData.U = U;
 }
 
-const SHIRTS = [0x8a8470, 0x6a2a22, 0x2c3a52, 0x4a4a48, 0x3e4a32, 0x6a5a3a, 0x5a3050];
+const SHIRTS = [0x8a8470, 0x6a2a22, 0x2c3a52, 0x4a4a48, 0x3e4a32, 0x6a5a3a, 0x4a2e2a, 0x7a7468, 0x24262c];
 const PANTS = [0x283246, 0x4e4632, 0x222224, 0x3a3026, 0x34383e];
 
 function tintMaterials(model, typeKey, modelKey) {

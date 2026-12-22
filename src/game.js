@@ -8,6 +8,10 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { GradingShader } from './grading.js';
 import { RETRO_STYLES, RetroShader, OutlineShader, retroSnap, retroAll, retroTex, toonOn, lightBand } from './retro.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AOPass } from './gfx/ao.js';
+import { GroundReflection } from './gfx/reflection.js';
+import { ShadowLamps } from './gfx/lamps.js';
+import { mistUniforms } from './gfx/mist.js';
 
 import { settings, saveSettings, loadBest, saveBest, applyCrosshair, isBound, actKey, ACTIONS, bindKey, resetKeys, keyLabel } from './settings.js';
 import { addWeaponXP, lifeAdd, lifeMax, submitRun, recordOf, getProfile, masteryOf } from './progress.js';
@@ -32,6 +36,9 @@ import { Versus } from './net/versus.js';
 const $ = (id) => document.getElementById(id);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _size = new THREE.Vector2();
+// Lights are compiled into the shaders: keeping their number constant on every map (idle ones make up
+// the difference) avoids recompiling everything in the middle of a fight.
+const POINT_LIGHTS = 15;
 
 /** Renders the first-person viewmodel on top of the world with a fresh depth buffer. */
 class ViewmodelPass extends Pass {
@@ -143,6 +150,9 @@ export class Game {
     this.shop = new Shop(this);
     this.coop = new Coop(this);
     this.setupExtras();
+    this.lamps = new ShadowLamps(this.scene);
+    this.syncLights();
+    this.captureEnvironment();
     this.applyQuality();
     this.onResize();
     await this.prewarm();
@@ -169,10 +179,10 @@ export class Game {
     this.vmScene = new THREE.Scene();
     this.vmCamera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.01, 10);
 
-    const pm = new THREE.PMREMGenerator(r);
+    const pm = (this.pmrem = new THREE.PMREMGenerator(r));
     const env = pm.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = env;
-    this.scene.environmentIntensity = 0.12;
+    this.scene.environmentIntensity = 0;
     this.vmScene.environment = env;
     this.vmScene.environmentIntensity = 0.45;
     this.vmScene.add(new THREE.HemisphereLight(0x8fa0c8, 0x2a221c, 1.6));
@@ -186,6 +196,10 @@ export class Game {
     const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(r, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.ao = new AOPass(this.camera);
+    this.ao.enabled = false;
+    this.composer.addPass(this.ao);
+    this.mirror = new GroundReflection();
     this.outlineWorld = new OutlinePass(1, 75);
     this.composer.addPass(this.outlineWorld);
     this.composer.addPass(new ViewmodelPass(this.vmScene, this.vmCamera));
@@ -260,6 +274,44 @@ export class Game {
     }
   }
 
+  /** Keep the number of point lights constant (see POINT_LIGHTS). */
+  syncLights() {
+    const D = (this.idleLights ||= Array.from({ length: POINT_LIGHTS }, () => {
+      const l = new THREE.PointLight(0xffffff, 0, 1);
+      l.position.set(0, -60, 0);
+      l.userData.idle = true;
+      this.scene.add(l);
+      return l;
+    }));
+    let n = 0;
+    for (const o of this.scene.children) if (o.isPointLight && o.visible && !o.userData.idle) n++;
+    D.forEach((l, i) => { l.visible = i < POINT_LIGHTS - n; });
+  }
+
+  /** Photograph the current map into the environment map, so reflections show its own lights. */
+  captureEnvironment() {
+    const w = this.world, s = this.scene, D = w.def;
+    if (!this.probe) {
+      const rt = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
+      this.probe = new THREE.CubeCamera(0.1, 600, rt);
+    }
+    this.probe.position.set(...(D.probe || [0, 3, 0]));
+    w.moon.position.copy(w.moonDir).multiplyScalar(60);
+    w.moon.target.position.set(0, 0, 0);
+    const hide = [w.rain, w.ash].filter(Boolean), mist = mistUniforms.uMist.value.x;
+    hide.forEach((o) => (o.visible = false));
+    mistUniforms.uMist.value.x = 0;
+    s.environmentIntensity = 0;
+    this.probe.update(this.renderer, s);
+    hide.forEach((o) => (o.visible = true));
+    mistUniforms.uMist.value.x = mist;
+    const old = this.envRT;
+    this.envRT = this.pmrem.fromCubemap(this.probe.renderTarget.texture);
+    s.environment = this.envRT.texture;
+    s.environmentIntensity = D.env ?? 1.2;
+    old?.dispose();
+  }
+
   async prewarm() {
     // compile shaders for every zombie model up front to avoid hitches
     const zs = [];
@@ -297,12 +349,18 @@ export class Game {
     const toon = !!(S && S.toon);
     const R = (this.retro = S && !toon ? S : null); // low-res retro path
     this.toon = toon;
+    // contact shadows, ground reflections and lamp shadows: high quality, modern style only
+    const full = settings.quality === 'high' && !S;
+    this.ao.enabled = full;
+    this.mirror.enabled = full;
+    this.lamps.setEnabled(full);
+    const depth = toon || full;
     const samples = R ? 0 : 4;
     for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
       let dirty = false;
       if (rt.samples !== samples) { rt.samples = samples; dirty = true; }
-      if (toon && !rt.depthTexture) { rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height, THREE.FloatType); dirty = true; }
-      if (!toon && rt.depthTexture) { rt.depthTexture.dispose(); rt.depthTexture = null; dirty = true; }
+      if (depth && !rt.depthTexture) { rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height, THREE.FloatType); dirty = true; }
+      if (!depth && rt.depthTexture) { rt.depthTexture.dispose(); rt.depthTexture = null; dirty = true; }
       if (dirty) rt.dispose();
     }
     this.composer.renderToScreen = !R;
@@ -311,7 +369,7 @@ export class Game {
     toonOn.value = toon ? 1 : 0;
     retroTex.value = R ? R.texel : 0;
     lightBand.value = R ? R.band || 0 : 0;
-    this.renderer.toneMappingExposure = toon ? 1.4 : 1.15;
+    this.renderer.toneMappingExposure = toon ? 1.5 : 1.4;
     const gu = this.grade.uniforms;
     gu.uSat.value = toon ? 1.3 : 1.08;
     gu.uVignette.value = toon ? 0.25 : 0.42;
@@ -345,6 +403,7 @@ export class Game {
       retroSnap.value.set(0, 0);
     }
     const t1 = this.composer.renderTarget1;
+    this.mirror.setSize(t1.width, t1.height);
     const ink = Math.max(1.4, t1.height / 620); // line width in pixels
     this.outlineWorld.uniforms.uTexel.value.set(ink / t1.width, ink / t1.height);
     this.outlineVM.uniforms.uTexel.value.set(ink / t1.width, ink / t1.height);
@@ -569,12 +628,15 @@ export class Game {
     this.zombies.clear();
     this.clearEntities();
     this.effects.clear();
+    this.lamps.reset();
     this.world.dispose();
     this.world = new World(this.scene, this.assets, settings.quality, id);
     this.world.onThunder = (d) => this.audio.thunder(d);
     this.effects.setFog(this.world.fogColor, this.world.fogDensity);
     this.effects.groundY = (x, y, z) => this.world.groundBelow(x, y, z);
     this.world.moon.castShadow = this.renderer.shadowMap.enabled;
+    this.syncLights();
+    this.captureEnvironment();
     this.renderer.compile(this.scene, this.camera);
   }
 
@@ -1690,6 +1752,7 @@ export class Game {
     this.camera.lookAt(0, 2.5, 0);
     this.weapons.root.visible = false;
     this.laserDot.visible = false;
+    this.lamps.update(dt, this.world, _v1.set(this.camera.position.x * 0.4, 1, this.camera.position.z * 0.4));
     this.world.update(dt, this.camera.position, _v1.set(0, 0, 0));
     for (const f of this.world.fires) this.effects.fire(f.pos, f.scale, dt);
     this.effects.update(dt);
@@ -1706,6 +1769,8 @@ export class Game {
     gu.uRedMood.value = this.mods && this.mods.red && this.state === 'play' ? 0.35 : 0;
     gu.uGrain.value = settings.quality === 'low' || this.retro || this.toon ? 0 : 0.045;
     gu.uCA.value = this.retro || this.toon ? 0 : 0.0018;
+    this.syncLights();
+    this.mirror.render(this.renderer, this.scene, this.camera, [...this.world.mirrorHide, this.world.rain, this.effects.bloodDecals.mesh, this.effects.holes.mesh], [...this.zombies.alive, ...this.zombies.dying]);
     this.composer.render();
     if (this.retro) {
       const u = this.retroQuad.material.uniforms;

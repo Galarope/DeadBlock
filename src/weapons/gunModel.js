@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { patchWorn, patchArm } from '../gfx/materials.js';
 import { makeCanvas, canvasTexture } from '../util.js';
 import { applySkin } from './skins.js';
 import { makeHand, makeForearm, handMats } from './hands.js';
@@ -8,7 +10,7 @@ const M = {};
 let flareTex = null;
 
 export function initGunMaterials(assets) {
-  M.metal = new THREE.MeshStandardMaterial({ color: 0x2c2e33, metalness: 0.85, roughness: 0.35 });
+  M.metal = new THREE.MeshStandardMaterial({ color: 0x33353a, metalness: 0.85, roughness: 0.42 });
   M.dark = new THREE.MeshStandardMaterial({ color: 0x141518, metalness: 0.6, roughness: 0.45 });
   M.polymer = new THREE.MeshStandardMaterial({ color: 0x1e2023, metalness: 0.1, roughness: 0.7 });
   M.tan = new THREE.MeshStandardMaterial({ color: 0x8a7656, metalness: 0.1, roughness: 0.75 });
@@ -29,6 +31,8 @@ export function initGunMaterials(assets) {
   M.bowLimb = new THREE.MeshStandardMaterial({ color: 0x2a2420, metalness: 0.2, roughness: 0.55 });
   M.string = new THREE.MeshStandardMaterial({ color: 0xd8d0b8, roughness: 0.8 });
   M.fletch = new THREE.MeshStandardMaterial({ color: 0xc02a20, roughness: 0.7, side: THREE.DoubleSide });
+  for (const k of ['metal', 'dark', 'polymer', 'tan', 'olive', 'wood', 'orange', 'brass', 'copper', 'openTube', 'bowLimb']) patchWorn(M[k]);
+  patchArm(M.glove, 'cloth'); patchArm(M.sleeve, 'cloth'); patchArm(M.skin, 'skin');
   flareTex = assets.tex.flare;
 }
 
@@ -57,14 +61,21 @@ function holoTexture() {
 }
 
 // ----------------------------------------------------------------- primitives
+/** Box with softened edges; the "wear" attribute tells the material where paint rubs off. */
+function boxGeo(w, h, d) {
+  const s = Math.min(w, h, d);
+  const g = s < 0.0035 ? new THREE.BoxGeometry(w, h, d) : new RoundedBoxGeometry(w, h, d, s > 0.02 ? 3 : 1, Math.min(0.0055, s * 0.2));
+  g.setAttribute('wear', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(Math.min(1, s / 0.014)), 1));
+  return g;
+}
 function B(p, w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const m = new THREE.Mesh(boxGeo(w, h, d), mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
   p.add(m);
   return m;
 }
-function C(p, r, len, mat, x, y, z, axis = 'z', seg = 14, r2 = null, open = false) {
+function C(p, r, len, mat, x, y, z, axis = 'z', seg = 24, r2 = null, open = false) {
   const g = new THREE.CylinderGeometry(r2 ?? r, r, len, seg, 1, open);
   if (axis === 'z') g.rotateX(Math.PI / 2);
   if (axis === 'x') g.rotateZ(Math.PI / 2);
@@ -75,7 +86,7 @@ function C(p, r, len, mat, x, y, z, axis = 'z', seg = 14, r2 = null, open = fals
 }
 /** Barrel starting at rearZ, extending toward -Z. */
 function barrel(p, r, len, mat, y, rearZ) {
-  const g = new THREE.CylinderGeometry(r, r, len, 14);
+  const g = new THREE.CylinderGeometry(r, r, len, 24);
   g.rotateX(Math.PI / 2);
   g.translate(0, 0, -len / 2);
   const m = new THREE.Mesh(g, mat);
@@ -130,15 +141,37 @@ const hold = (at, r) => ({ at, r, axis: V(0, 0, -1), dir: V(-0.75, -0.3, 0.6), p
 const vgrip = (at, r) => ({ at, r, axis: V(0, 1, -0.15), dir: V(-0.4, -0.5, 0.77), pose: 'hold', fz: 0.03, bend: 0.35 });
 const cup = (at, tilt) => ({ at, r: 0.034, axis: V(0, Math.cos(tilt), Math.sin(tilt)), dir: V(-0.3, -0.45, 0.84), pose: 'cup', fz: 0.03, bend: 0.4, len: 0.34 });
 
+/** Pins and screw heads on both sides of a receiver of half width hw. */
+function pins(p, hw, list, r = 0.0028) {
+  for (const [y, z] of list) for (const s of [-1, 1]) C(p, r, 0.0022, M.metal, s * hw, y, z, 'x', 10);
+}
+/** Trigger guard: front post and bottom bow. */
+function guard(p, y, z, len, w = 0.007) {
+  B(p, w, 0.005, len, M.dark, 0, y, z);
+  B(p, w, 0.022, 0.005, M.dark, 0, y + 0.01, z - len / 2, 0.25);
+}
+
 // ----------------------------------------------------------------- weapons
 function buildPistol(g) {
   const i = newInfo();
   B(g, 0.032, 0.034, 0.19, M.metal, 0, 0.045, -0.06);
-  for (let k = 0; k < 5; k++) B(g, 0.033, 0.026, 0.003, M.dark, 0, 0.046, 0.01 + k * 0.0065);
+  for (let k = 0; k < 6; k++) B(g, 0.0334, 0.027, 0.0036, M.dark, 0, 0.0445, 0.001 + k * 0.0062, 0.18);
+  for (let k = 0; k < 4; k++) B(g, 0.0334, 0.022, 0.0036, M.dark, 0, 0.042, -0.142 + k * 0.0062, 0.18);
+  B(g, 0.02, 0.004, 0.15, M.metal, 0, 0.0615, -0.065);                // flat top of the slide
+  B(g, 0.005, 0.013, 0.044, M.dark, 0.0146, 0.0535, -0.055);          // ejection port...
+  B(g, 0.003, 0.009, 0.038, M.brass, 0.0162, 0.053, -0.055);          // ...with the chambered round showing
+  B(g, 0.004, 0.006, 0.03, M.metal, -0.0165, 0.027, -0.012);          // slide stop
+  B(g, 0.004, 0.0055, 0.012, M.metal, -0.0165, 0.02, -0.072);         // takedown lever
+  B(g, 0.012, 0.016, 0.006, M.dark, 0, 0.043, 0.0345);                // striker plate
+  C(g, 0.0055, 0.006, M.dark, 0, 0.026, -0.153, 'z', 14);             // guide rod
+  for (let k = 0; k < 3; k++) B(g, 0.022, 0.006, 0.006, M.dark, 0, 0.004, -0.115 + k * 0.012); // accessory rail
+  pins(g, 0.0146, [[0.012, -0.022], [0.016, 0.012]], 0.0022);
+  guard(g, -0.0185, -0.018, 0.05);
+  B(g, 0.03, 0.014, 0.022, M.polymer, 0, 0.018, 0.034);               // beavertail
+  B(g, 0.0325, 0.062, 0.03, M.dark, 0, -0.036, 0.031, -0.22);         // stippled grip panels
   B(g, 0.029, 0.024, 0.15, M.polymer, 0, 0.017, -0.05);
   B(g, 0.031, 0.1, 0.046, M.polymer, 0, -0.035, 0.03, -0.22);
-  B(g, 0.006, 0.006, 0.045, M.polymer, 0, -0.006, -0.024);
-  B(g, 0.004, 0.018, 0.006, M.dark, 0, 0.002, -0.012);
+  B(g, 0.005, 0.02, 0.006, M.metal, 0, -0.003, -0.01, 0.15);
   i.barrel = barrel(g, 0.0075, 0.012, M.dark, 0.045, -0.15);
   i.irons.push(B(g, 0.008, 0.01, 0.008, M.dark, -0.009, 0.067, 0.02));
   i.irons.push(B(g, 0.008, 0.01, 0.008, M.dark, 0.009, 0.067, 0.02));
@@ -163,6 +196,12 @@ function buildSMG(g) {
   const i = newInfo();
   B(g, 0.044, 0.068, 0.27, M.polymer, 0, 0.03, -0.08);
   B(g, 0.046, 0.02, 0.12, M.dark, 0, 0.0, -0.17);
+  B(g, 0.005, 0.02, 0.055, M.dark, 0.0205, 0.046, -0.06);
+  B(g, 0.02, 0.008, 0.012, M.metal, -0.028, 0.055, -0.15);            // charging handle
+  for (let k = 0; k < 4; k++) B(g, 0.0455, 0.012, 0.018, M.dark, 0, 0.036, -0.2 + k * 0.026);
+  pins(g, 0.0225, [[0.012, 0.03], [0.012, -0.03], [0.046, 0.035]]);
+  guard(g, -0.038, -0.005, 0.055);
+  B(g, 0.005, 0.022, 0.006, M.metal, 0, -0.018, 0.0);
   B(g, 0.022, 0.012, 0.22, M.metal, 0, 0.07, -0.09);
   for (let k = 0; k < 10; k++) B(g, 0.024, 0.004, 0.008, M.dark, 0, 0.078, -0.19 + k * 0.021);
   i.barrel = barrel(g, 0.011, 0.1, M.dark, 0.035, -0.215);
@@ -194,6 +233,16 @@ function buildRifle(g) {
   B(g, 0.038, 0.055, 0.2, M.metal, 0, 0.02, -0.03);
   B(g, 0.042, 0.05, 0.27, M.metal, 0, 0.065, -0.06);
   B(g, 0.052, 0.056, 0.26, M.tan, 0, 0.06, -0.32);
+  B(g, 0.005, 0.02, 0.06, M.dark, 0.0195, 0.072, -0.05);              // ejection port and dust cover
+  B(g, 0.006, 0.005, 0.064, M.metal, 0.0205, 0.0595, -0.05);
+  B(g, 0.04, 0.012, 0.02, M.dark, 0, 0.083, 0.07);                    // charging handle
+  C(g, 0.007, 0.012, M.metal, 0.024, 0.058, 0.02, 'x', 12);           // forward assist
+  B(g, 0.036, 0.03, 0.068, M.metal, 0, -0.006, -0.07);                // magazine well
+  B(g, 0.004, 0.006, 0.018, M.dark, -0.02, 0.022, 0.03, 0, 0, 0);     // selector
+  pins(g, 0.0192, [[0.032, -0.115], [0.03, 0.055], [0.01, 0.02]]);
+  guard(g, -0.027, 0.002, 0.058);
+  B(g, 0.005, 0.022, 0.006, M.metal, 0, -0.012, 0.008);
+  for (let k = 0; k < 5; k++) for (const s of [-1, 1]) B(g, 0.004, 0.011, 0.03, M.dark, s * 0.0255, 0.045, -0.42 + k * 0.047); // vents
   for (let k = 0; k < 6; k++) B(g, 0.054, 0.008, 0.018, M.dark, 0, 0.06, -0.41 + k * 0.035);
   i.barrel = barrel(g, 0.0095, 0.17, M.dark, 0.062, -0.45);
   B(g, 0.02, 0.035, 0.02, M.dark, 0, 0.085, -0.44);
@@ -201,7 +250,7 @@ function buildRifle(g) {
   for (let k = 0; k < 12; k++) B(g, 0.026, 0.005, 0.009, M.metal, 0, 0.1, -0.2 + k * 0.021);
   i.irons.push(B(g, 0.004, 0.03, 0.004, M.dark, 0, 0.115, -0.44));
   i.irons.push(B(g, 0.016, 0.012, 0.04, M.dark, 0, 0.11, -0.44));
-  i.irons.push(B(g, 0.024, 0.024, 0.012, M.dark, 0, 0.115, 0.02));
+  i.irons.push(...notch(g, 0.13, 0.02, 0.03, 0.01));
   i.ironY = 0.128; i.ironZ = 0.02;
   i.railY = 0.1; i.railZ = -0.07;
   B(g, 0.032, 0.1, 0.042, M.polymer, 0, -0.04, 0.05, -0.25);
@@ -225,6 +274,10 @@ function buildRifle(g) {
 function buildShotgun(g) {
   const i = newInfo();
   B(g, 0.046, 0.072, 0.22, M.metal, 0, 0.04, -0.02);
+  B(g, 0.005, 0.024, 0.075, M.dark, 0.0215, 0.052, -0.04);
+  pins(g, 0.0235, [[0.02, 0.05], [0.018, -0.06], [0.055, 0.07]], 0.0034);
+  guard(g, -0.022, 0.02, 0.06);
+  B(g, 0.005, 0.022, 0.006, M.dark, 0, -0.006, 0.02);
   i.barrel = barrel(g, 0.013, 0.52, M.metal, 0.065, -0.13);
   i.tube = C(g, 0.012, 0.42, M.dark, 0, 0.034, -0.34);
   B(g, 0.008, 0.004, 0.5, M.dark, 0, 0.08, -0.38);

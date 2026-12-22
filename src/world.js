@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { normalizedProp } from './assets.js';
-import { buildDocks, puddleTexture } from './maps/docks.js';
+import { buildDocks } from './maps/docks.js';
 import { buildMall } from './maps/mall.js';
 import { atmosphereMixin } from './maps/atmosphere.js';
+import { cosmetic, pbr, boxUV, patchGround, patchFacade, patchGrime, windowTextures } from './gfx/materials.js';
+import { CAR_TYPES, carParts } from './gfx/car.js';
 import { makeCanvas, canvasTexture, radialTexture, rand, pick, rayAABB, pushOutCircle } from './util.js';
 
 export const FOG_COLOR = 0x121824;
@@ -13,16 +15,16 @@ export const FOG_DENSITY = 0.021;
 export const MAPS = {
   city: {
     name: 'Dead Block', sub: 'Ruined downtown crossroads', desc: 'Tight streets, alleys and a fenced parking lot. Burning wrecks, flickering neon.',
-    fog: 0x121824, density: 0.021, skyTop: 0x03050b, stars: true, moon: true, hemi: [0x6a7ca8, 0x2a2420, 1.25], moonColor: 0xaabfff, moonI: 1.6, rain: false, hold: 'Hold the block.',
+    fog: 0x121824, density: 0.021, skyTop: 0x03050b, stars: true, moon: true, hemi: [0x6a7ca8, 0x3a332c, 2.8], moonColor: 0xaabfff, moonI: 2.4, rain: false, hold: 'Hold the block.',
   },
   docks: {
     name: 'Harbor 9', sub: 'Container port in the rain', desc: 'Open quay, container mazes, a gantry crane and a moored freighter. Long sightlines, sodium lights.',
-    fog: 0x0f181c, density: 0.024, skyTop: 0x020406, stars: false, moon: false, hemi: [0x5a6e82, 0x2a2016, 1.1], moonColor: 0x9ab4d0, moonI: 0.85, rain: true, hold: 'Hold the harbor.',
+    fog: 0x0f181c, density: 0.024, skyTop: 0x020406, stars: false, moon: false, hemi: [0x5a6e82, 0x32281c, 2.5], moonColor: 0x9ab4d0, moonI: 1.3, rain: true, hold: 'Hold the harbor.',
   },
   mall: {
     name: 'Northgate Mall', sub: 'Two-storey shopping mall', desc: 'Shops on two floors around a skylit atrium. Broken escalators, a bridge, a food court and a cinema.',
-    fog: 0x0e0d14, density: 0.026, skyTop: 0x020306, stars: true, moon: true, hemi: [0x8a96b4, 0x3a3028, 1.35], moonColor: 0xa8bcff, moonI: 1.5, rain: false, hold: 'Hold the mall.',
-    mistY: [0.3, 4.75], mistOpacity: 0.2, indoor: true,
+    fog: 0x0e0d14, density: 0.026, skyTop: 0x020306, stars: true, moon: true, hemi: [0x8a96b4, 0x4a4038, 3.1], moonColor: 0xa8bcff, moonI: 2.2, rain: false, hold: 'Hold the mall.',
+    mist: 0.022, mistH: 0.6, indoor: true,
     vsBounds: [-39, 39, -51, 51], // versus spawns stay inside the building (the doors lead outside)
   },
 };
@@ -173,97 +175,11 @@ export class NavGrid {
   }
 }
 
-// ------------------------------------------------------------------ textures
-function facadeTextures(brickImg, variant) {
-  const S = 512;
-  const [c, g] = makeCanvas(S, S);
-  const [ec, eg] = makeCanvas(S, S);
-  if (variant === 1) {
-    g.fillStyle = '#6d6a64';
-    g.fillRect(0, 0, S, S);
-    for (let i = 0; i < 2500; i++) {
-      g.fillStyle = `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,255,255'},${rand(0.02, 0.07)})`;
-      g.fillRect(rand(0, S), rand(0, S), rand(2, 10), rand(2, 10));
-    }
-    g.fillStyle = 'rgba(0,0,0,0.25)';
-    for (let y = 0; y < S; y += 128) g.fillRect(0, y + 118, S, 10);
-  } else {
-    for (let y = 0; y < S; y += 128) for (let x = 0; x < S; x += 128) g.drawImage(brickImg, x, y, 128, 128);
-    g.globalCompositeOperation = 'multiply';
-    g.fillStyle = variant === 0 ? '#b8786a' : '#77685c';
-    g.fillRect(0, 0, S, S);
-    g.globalCompositeOperation = 'source-over';
-  }
-  // grime streaks
-  for (let i = 0; i < 40; i++) {
-    const x = rand(0, S), w = rand(4, 20);
-    const grd = g.createLinearGradient(0, 0, 0, S);
-    grd.addColorStop(0, 'rgba(0,0,0,0)');
-    grd.addColorStop(1, `rgba(0,0,0,${rand(0.05, 0.2)})`);
-    g.fillStyle = grd;
-    g.fillRect(x, 0, w, S);
-  }
-  eg.fillStyle = '#000';
-  eg.fillRect(0, 0, S, S);
-  for (let row = 0; row < 4; row++) {
-    for (let col = 0; col < 4; col++) {
-      const x = col * 128, y = row * 128;
-      const wx = x + 30, wy = y + 24, ww = 68, wh = 82;
-      g.fillStyle = '#2b2826';
-      g.fillRect(wx - 5, wy - 5, ww + 10, wh + 10);
-      g.fillStyle = '#4a4642';
-      g.fillRect(wx - 8, wy + wh + 2, ww + 16, 7);
-      const r = Math.random();
-      if (r < 0.13) {
-        g.fillStyle = '#0c0c0c';
-        g.fillRect(wx, wy, ww, wh);
-        for (let p = 0; p < 4; p++) {
-          g.fillStyle = ['#5a4128', '#4b3520', '#634a2e'][p % 3];
-          g.save();
-          g.translate(wx + ww / 2, wy + 12 + p * 20);
-          g.rotate(rand(-0.15, 0.15));
-          g.fillRect(-ww / 2 - 4, -6, ww + 8, 13);
-          g.restore();
-        }
-      } else if (r < 0.33) {
-        const warm = Math.random() < 0.75;
-        const c1 = warm ? '#ffd08a' : '#bfd8ff', c2 = warm ? '#b0632a' : '#4a6a9a';
-        for (const ctx of [g, eg]) {
-          const grd = ctx.createLinearGradient(0, wy, 0, wy + wh);
-          grd.addColorStop(0, c2);
-          grd.addColorStop(0.5, c1);
-          grd.addColorStop(1, c2);
-          ctx.fillStyle = grd;
-          ctx.fillRect(wx, wy, ww, wh);
-          if (Math.random() < 0.5) {
-            ctx.fillStyle = 'rgba(30,15,5,0.85)';
-            ctx.fillRect(wx, wy, ww * rand(0.2, 0.45), wh);
-          }
-        }
-      } else {
-        const grd = g.createLinearGradient(wx, wy, wx + ww, wy + wh);
-        grd.addColorStop(0, '#1c2430');
-        grd.addColorStop(0.5, '#0c1016');
-        grd.addColorStop(1, '#161c26');
-        g.fillStyle = grd;
-        g.fillRect(wx, wy, ww, wh);
-        if (Math.random() < 0.3) {
-          // broken glass
-          g.strokeStyle = 'rgba(160,170,190,0.35)';
-          g.beginPath();
-          const cx = wx + rand(10, ww - 10), cy = wy + rand(10, wh - 10);
-          for (let k = 0; k < 6; k++) { g.moveTo(cx, cy); g.lineTo(cx + rand(-40, 40), cy + rand(-40, 40)); }
-          g.stroke();
-        }
-      }
-      g.fillStyle = '#2b2826';
-      g.fillRect(wx + ww / 2 - 2, wy, 4, wh);
-      g.fillRect(wx, wy + wh * 0.45, ww, 4);
-    }
-  }
-  return { map: canvasTexture(c), emissiveMap: canvasTexture(ec) };
-}
+// Fixed positions in each map's random sequence, set again where the layout starts and after the
+// cars, so that changing materials or models never moves walls, crates or barrels.
+const LAYOUT_START = { city: 20862, 'city:props': 36785, docks: 25544, 'docks:yard': 40287, mall: 21035, 'mall:floors': 32601, 'mall:crash': 37288 };
 
+// ------------------------------------------------------------------ textures
 export function chainLinkTexture() {
   const [c, g] = makeCanvas(64, 64);
   g.strokeStyle = 'rgba(170,175,180,1)';
@@ -296,7 +212,7 @@ export function neonTexture(text, color) {
 
 function skylineTexture() {
   const [c, g] = makeCanvas(256, 256);
-  g.fillStyle = '#0b0e15';
+  g.fillStyle = '#10151f';
   g.fillRect(0, 0, 256, 256);
   for (let y = 4; y < 256; y += 10) for (let x = 3; x < 256; x += 8) {
     if (Math.random() < 0.035) {
@@ -337,12 +253,15 @@ export class World {
     this.fires = [];
     this.neons = [];
     this.static = new Map(); // material -> geometries[]
+    this.mirrorHide = []; // left out of the ground reflections
     this.nav = new NavGrid(MAP_MIN, MAP_MAX, 1);
     this.time = 0;
 
     // the layout is built from a fixed random sequence per map, so co-op players get the same one
     const realRandom = Math.random;
-    let seed = [...this.mapId].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 2654435761), 1779033703) >>> 0;
+    const seed0 = [...this.mapId].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 2654435761), 1779033703) >>> 0;
+    let seed = seed0;
+    this.startLayout = (at = this.mapId) => { seed = (seed0 + Math.imul(0x6d2b79f5, LAYOUT_START[at])) | 0; };
     Math.random = () => {
       seed = (seed + 0x6d2b79f5) | 0;
       let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -401,50 +320,68 @@ export class World {
     }
     this.group.traverse((o) => { if (o.isMesh && o.userData.own) o.geometry.dispose(); });
     this.sky.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
-    this._carTex?.dispose?.();
     for (const m of Object.values(this.mat).flat()) {
-      for (const k of ['map', 'alphaMap', 'normalMap']) if (m[k] && m[k].isCanvasTexture) m[k].dispose();
+      for (const k of ['map', 'alphaMap', 'normalMap', 'roughnessMap', 'aoMap']) if (m[k] && !this.shared.has(m[k])) m[k].dispose();
       m.dispose();
     }
-    for (const l of this.mist || []) { l.tex.dispose(); l.m.material.dispose(); }
+    if (this.clouds) { this.clouds.geometry.dispose(); this.clouds.material.dispose(); }
     this.coneMats?.forEach((m) => m.dispose());
     if (this.ash) { this.ash.geometry.dispose(); this.ash.material.map?.dispose(); this.ash.material.dispose(); }
     this._glowTex?.dispose();
     for (const n of this.neons) { n.mesh.material.map?.dispose(); n.mesh.material.dispose(); }
     this.group.traverse((o) => { if (o.isMesh && o.userData.own && o.material?.isMeshBasicMaterial && o.material.blending === THREE.AdditiveBlending) o.material.dispose(); });
-    for (const m of this.facades) { m.map?.dispose(); m.emissiveMap?.dispose(); m.dispose(); }
+    for (const m of this.facades) {
+      for (const k of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'aoMap']) if (m[k] && !this.shared.has(m[k])) m[k].dispose();
+      m.userData.facade?.forEach((t) => t.dispose());
+      m.dispose();
+    }
     if (this.rain) { this.rain.geometry.dispose(); this.rain.material.dispose(); }
   }
 
   // ---------------------------------------------------------------- helpers
   makeMaterials() {
-    const t = this.assets.tex;
-    const asphalt = t.asphalt;
-    const cobble = t.cobble;
+    const t = this.assets.tex, P = this.assets.pbr;
+    this.shared = new Set([...Object.values(t), ...Object.values(P).flatMap((s) => Object.values(s))]); // loaded once, kept across maps
+    /** Painted / bare metal: the scratches and dents of the metal set, any colour. */
+    const metal = (color, o = {}) => this.worldTiled(new THREE.MeshStandardMaterial(pbr(P.metal, { map: false, color, normal: 1.4, ...o })), 1.6);
+    const concrete = (color, tile = 2.6) => this.worldTiled(new THREE.MeshStandardMaterial(pbr(P.concrete, { color })), tile);
+    this.metalMat = metal;
+    this.concreteMat = concrete;
     this.mat = {
-      asphalt: new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.92, color: 0x8a8a8a }),
-      cobble: new THREE.MeshStandardMaterial({ map: cobble, roughness: 0.95, color: 0x8c8c8c }),
-      concrete: new THREE.MeshStandardMaterial({ color: 0x8a8780, roughness: 0.95 }),
-      darkConcrete: new THREE.MeshStandardMaterial({ color: 0x4a4844, roughness: 0.95 }),
-      roof: new THREE.MeshStandardMaterial({ color: 0x232325, roughness: 1 }),
+      asphalt: patchGround(new THREE.MeshStandardMaterial(pbr(P.asphalt, { color: 0xc6c8cc, normal: 1.3 })), { puddles: 0.62, wet: 0.3 }),
+      cobble: patchGround(new THREE.MeshStandardMaterial(pbr(P.pavement, { color: 0xa6aab4 })), { puddles: 0.4, wet: 0.12 }),
+      // the photo is brownish: cool tints bring it back to grey
+      concrete: concrete(0xd2deee),
+      darkConcrete: concrete(0x868e9a),
+      roof: concrete(0x44444a, 4),
       lineYellow: new THREE.MeshStandardMaterial({ color: 0xb8962a, roughness: 0.8 }),
       lineWhite: new THREE.MeshStandardMaterial({ color: 0xa8a8a0, roughness: 0.8 }),
-      metal: new THREE.MeshStandardMaterial({ color: 0x3a3d42, metalness: 0.7, roughness: 0.5 }),
+      metal: metal(0x43464c, { metalness: 0.7 }),
       lampHead: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.4).multiplyScalar(3), toneMapped: false }),
-      dumpster: new THREE.MeshStandardMaterial({ color: 0x2f4a33, metalness: 0.4, roughness: 0.7 }),
+      dumpster: patchGrime(metal(0x35553a, { metalness: 0.35, roughness: 1.15 }), { rust: 0.5, mud: 0.8 }),
       crate: new THREE.MeshStandardMaterial({ map: t.crate, roughness: 0.85 }),
       bag: new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.4 }),
       fence: new THREE.MeshStandardMaterial({ map: chainLinkTexture(), alphaTest: 0.5, side: THREE.DoubleSide, metalness: 0.6, roughness: 0.5 }),
       awning: [0x5a1e1e, 0x1e3a5a, 0x2e4a24].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, side: THREE.DoubleSide })),
-      rubble: new THREE.MeshStandardMaterial({ color: 0x55504a, roughness: 1 }),
+      rubble: concrete(0xa09a90, 1.2),
       glass: new THREE.MeshStandardMaterial({ color: 0x223344, emissive: 0x88aacc, emissiveIntensity: 0.6, roughness: 0.2, metalness: 0.5 }),
     };
-    const brick = this.assets.tex.brick.image;
-    this.facades = [0, 1, 2].map((v) => {
-      const f = facadeTextures(brick, v);
-      for (const tx of [f.map, f.emissiveMap]) tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
-      return new THREE.MeshStandardMaterial({ map: f.map, emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.1, roughness: 0.9 });
-    });
+    // walls: UVs span 16 m, so 9 repeats give 1.8 m of brick per tile. The windows are drawn by the shader.
+    this.facades = cosmetic(() => [
+      pbr(P.brick, { repeat: 9, color: 0xd8a89c, normal: 1.3 }),
+      pbr(P.concrete, { repeat: 5, color: 0xd2ccc0, normal: 1.2 }),
+      pbr(P.brick, { repeat: 9, color: 0x9a9088, normal: 1.3 }),
+    ].map((o, i) => {
+      const mat = patchFacade(new THREE.MeshStandardMaterial(o), windowTextures());
+      mat.color.multiplyScalar(i === 1 ? 1.2 : 1.7); // the brick photo is darker than the old walls
+      return mat;
+    }));
+  }
+
+  /** Mark a material so its static geometry gets world-space UVs, `tile` metres per repeat. */
+  worldTiled(mat, tile) {
+    mat.userData.tile = tile;
+    return mat;
   }
 
   addStatic(geo, mat) {
@@ -452,6 +389,7 @@ export class World {
     const g = geo.index ? geo.toNonIndexed() : geo;
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
     g.clearGroups();
+    if (mat.userData.tile) boxUV(g, mat.userData.tile);
     this.static.get(mat).push(g);
   }
 
@@ -463,6 +401,7 @@ export class World {
       mesh.castShadow = !mat.transparent && mat !== this.mat.lampHead && !mat.userData.noShadow;
       mesh.receiveShadow = true;
       this.group.add(mesh);
+      if (mat.userData.ground || mat.userData.noMirror) this.mirrorHide.push(mesh);
       geos.forEach((g) => g.dispose());
     }
     this.static.clear();
@@ -553,7 +492,9 @@ export class World {
     this.moonSprite = moonSprite;
     moonSprite.position.copy(this.moonDir).multiplyScalar(400);
     moonSprite.visible = this.def.moon;
+    moonSprite.renderOrder = -6;
     sky.add(moonSprite);
+    cosmetic(() => this.buildClouds(sky));
     // distant skyline ring
     const skyTex = skylineTexture();
     const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, fog: false });
@@ -571,6 +512,41 @@ export class World {
     const sk = new THREE.Mesh(mergeGeometries(geos), skyMat);
     sky.add(sk);
     this.sceneAdd(sky);
+  }
+
+  /** Drifting cloud cover, brighter around the moon and tinted by the city glow near the horizon. */
+  buildClouds(sky) {
+    const cover = this.def.rain ? 0.82 : 0.5;
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uT: { value: 0 }, uCover: { value: cover }, uFlash: { value: 0 }, uMoonDir: { value: this.moonDir }, uMoonK: { value: this.def.moon ? 1 : 0.15 },
+        uMoonCol: { value: new THREE.Color(this.def.moonColor) }, uFog: { value: new THREE.Color(this.def.fog) },
+      },
+      vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: /* glsl */ `
+        uniform float uT, uCover, uFlash, uMoonK; uniform vec3 uMoonDir, uMoonCol, uFog; varying vec3 vP;
+        float h(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+        float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+        float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * n(p); p = p * 2.03 + 17.0; a *= 0.5; } return s; }
+        void main(){
+          vec3 v = normalize(vP);
+          if (v.y < 0.01) discard;
+          vec2 p = v.xz / (v.y + 0.22) * 1.7 + vec2(uT * 0.006, uT * 0.0035);
+          float warp = fbm(p * 0.7 + 5.0), d = fbm(p + warp * 1.3);
+          float a = smoothstep(1.0 - uCover, 1.32 - uCover, d);
+          float m = max(dot(v, uMoonDir), 0.0), thin = 1.0 - smoothstep(0.2, 1.0, a);
+          vec3 c = mix(uFog * 0.55, uFog * 1.5, d) + uMoonCol * uMoonK * (pow(m, 7.0) * 0.05 + pow(m, 60.0) * (0.12 + 0.5 * thin));
+          c += vec3(0.05, 0.032, 0.02) * pow(1.0 - v.y, 5.0) * d;
+          c += vec3(0.5, 0.58, 0.75) * uFlash * (0.25 + d);
+          gl_FragColor = vec4(c, a * 0.92 * smoothstep(0.01, 0.16, v.y));
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      side: THREE.BackSide, transparent: true, depthWrite: false, fog: false,
+    });
+    this.clouds = new THREE.Mesh(new THREE.SphereGeometry(430, 32, 16), mat);
+    this.clouds.renderOrder = -5;
+    sky.add(this.clouds);
   }
 
   buildGround() {
@@ -604,17 +580,7 @@ export class World {
       if (Math.abs(x + 1.5) < 10) continue;
       plane(x, x + 3, -0.1, 0.1, 0.012, m.lineYellow, 1);
     }
-    // rain puddles along the roads: glossy patches that catch lamp and neon light
-    m.puddle = new THREE.MeshStandardMaterial({ color: 0x14171a, roughness: 0.03, metalness: 0.1, opacity: 0.8, alphaMap: puddleTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-    m.puddle.userData.noShadow = true;
-    for (let i = 0; i < 34; i++) {
-      const along = rand(-56, 56), across = rand(-5, 5), s = rand(1.6, 4.2);
-      const g = new THREE.PlaneGeometry(s, s * rand(0.55, 1));
-      g.rotateX(-Math.PI / 2);
-      g.rotateY(rand(0, 6.28));
-      if (i % 2) g.translate(across, 0.009, along); else g.translate(along, 0.009, across);
-      this.addStatic(g, m.puddle);
-    }
+    // puddles are part of the ground shader (gfx/materials.js)
     for (let k = -5; k <= 4; k++) {
       const o = k * 1.2 + 0.3;
       plane(o, o + 0.6, 7.2, 9.6, 0.013, m.lineWhite, 1);
@@ -670,6 +636,19 @@ export class World {
       this.addStatic(g, am);
     }
     this.addCollider(x0, x1, z0, z1, 0, h + 1, { nav: true });
+    if (mat.userData.facade) cosmetic(() => this.windowTrim(x0, x1, z0, z1, h));
+  }
+
+  /** Window sills and lintels standing out of the walls, one per 4 m cell of the facade shader. */
+  windowTrim(x0, x1, z0, z1, h) {
+    const w = x1 - x0, d = z1 - z0, m = this.mat.darkConcrete;
+    for (const [len, ry, fx, fz, ax, az] of [[w, 0, x0, z1, 1, 0], [w, Math.PI, x1, z0, -1, 0], [d, Math.PI / 2, x1, z1, 0, -1], [d, -Math.PI / 2, x0, z0, 0, 1]]) {
+      for (let u = 0; u + 3.2 <= len; u += 4) for (let y = 0; y + 3.6 <= Math.min(h, 24); y += 4) {
+        const cx = fx + ax * (u + 2), cz = fz + az * (u + 2);
+        this.sbox(2.4, 0.1, 0.3, m, cx, y + 0.64, cz, ry);
+        this.sbox(2.5, 0.24, 0.16, m, cx, y + 3.38, cz, ry);
+      }
+    }
   }
 
   neon(text, color, x, y, z, ry, w = 5) {
@@ -684,27 +663,28 @@ export class World {
   }
 
   buildBlocks() {
+    this.startLayout();
     // Quadrant (-x, +z): alley along z at x in [-34,-29]
     this.building(-29, -9, 9, 30, 16, 0, { e: true });
     this.building(-29, -9, 30, 52, 24, 1, { e: true });
     this.building(-29, -9, 52, 80, 12, 2, { e: true });
     this.building(-80, -34, 9, 40, 28, 1, { n: true });
     this.building(-80, -34, 40, 80, 14, 0);
-    this.neon('MOTEL', '#ff3b5c', -8.9, 6.2, 19, Math.PI / 2, 6);
+    this.neon('MOTEL', '#ff3b5c', -8.72, 6.2, 19, Math.PI / 2, 6);
     // Quadrant (-x, -z): alley along x at z in [-34,-29]
     this.building(-30, -9, -29, -9, 12, 2, { s: true, e: true });
     this.building(-55, -30, -29, -9, 22, 0, { s: true });
     this.building(-80, -55, -29, -9, 16, 1, { s: true });
     this.building(-40, -9, -80, -34, 30, 1, { e: true });
     this.building(-80, -40, -80, -34, 18, 2);
-    this.neon('BAR', '#36c8ff', -19, 5.6, -8.9, 0, 4);
+    this.neon('BAR', '#36c8ff', -19, 5.6, -8.72, 0, 4);
     // Quadrant (+x, -z): alley along z at x in [29,34]
     this.building(9, 29, -28, -9, 10, 1, { w: true, s: true });
     this.building(9, 29, -50, -28, 20, 0, { w: true });
     this.building(9, 29, -80, -50, 26, 2, { w: true });
     this.building(34, 80, -40, -9, 16, 2, { s: true });
     this.building(34, 80, -80, -40, 24, 0);
-    this.neon('PHARMACY', '#3dff7a', 8.9, 5.4, -18, -Math.PI / 2, 7);
+    this.neon('PHARMACY', '#3dff7a', 8.72, 5.4, -18, -Math.PI / 2, 7);
     // background buildings behind the parking lot
     this.building(66, 90, 9, 31, 20, 0);
     this.building(66, 90, 39, 90, 26, 1);
@@ -808,78 +788,35 @@ export class World {
   }
 
   // ---------------------------------------------------------------- props
-  /** Repaint the Babylon car texture: grimy paint + rust, dark cracked glass instead of cartoon passengers. */
-  carTexture(src) {
-    if (this._carTex !== undefined) return this._carTex;
-    const img = src && src.image;
-    if (!img || !img.width) return (this._carTex = null);
-    const W = img.width, H = img.height, sx = W / 992, sy = H / 302;
-    const [c, g] = makeCanvas(W, H);
-    g.fillStyle = '#c4c4c0';
-    g.fillRect(0, 0, W, H);
-    for (let i = 0; i < 1800; i++) {
-      g.fillStyle = `rgba(${Math.random() < 0.5 ? '40,30,20' : '255,255,255'},${rand(0.03, 0.1)})`;
-      g.fillRect(rand(0, W), rand(0, H), rand(2, 14) * sx, rand(2, 14) * sy);
-    }
-    for (let i = 0; i < 26; i++) {
-      const x = rand(0, W), y = rand(0, H), r = rand(8, 40) * sx;
-      const grd = g.createRadialGradient(x, y, 0, x, y, r);
-      grd.addColorStop(0, 'rgba(110,55,20,0.85)');
-      grd.addColorStop(1, 'rgba(110,55,20,0)');
-      g.fillStyle = grd;
-      g.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    const win = [[22, 180, 88, 114], [128, 180, 90, 114], [228, 180, 94, 114], [414, 13, 114, 124], [844, 13, 114, 124]];
-    for (const [x, y, w, h] of win) {
-      const X = x * sx, Y = y * sy, Wd = w * sx, Hd = h * sy;
-      const grd = g.createLinearGradient(X, Y, X + Wd, Y + Hd);
-      grd.addColorStop(0, '#1a2028');
-      grd.addColorStop(0.5, '#07090c');
-      grd.addColorStop(1, '#141a22');
-      g.fillStyle = grd;
-      g.fillRect(X, Y, Wd, Hd);
-      g.strokeStyle = 'rgba(190,200,215,0.35)';
-      g.lineWidth = 1.5;
-      g.beginPath();
-      const cx = X + Wd * rand(0.3, 0.7), cy = Y + Hd * rand(0.3, 0.7);
-      for (let k = 0; k < 7; k++) { g.moveTo(cx, cy); g.lineTo(cx + rand(-Wd, Wd) * 0.6, cy + rand(-Hd, Hd) * 0.6); }
-      g.stroke();
-    }
-    const t = canvasTexture(c);
-    t.flipY = src.flipY;
-    return (this._carTex = t);
+  car(x, z, ry, burning = false) {
+    cosmetic(() => {
+      const type = Math.random() < 0.7 ? 'suv' : 'van';
+      const [W, H, L] = CAR_TYPES[type].size;
+      const M = this.carMats();
+      const tone = burning ? M.burnt : pick(M.paint);
+      const mats = { paint: tone, glass: burning ? M.burnt : M.glass, trim: M.trim, tyre: M.tyre, rim: burning ? M.burnt : M.rim, lamp: burning ? M.burnt : M.lamp, tail: M.tail };
+      // wrecks sit a little crooked on flat tyres
+      const pose = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rand(-0.012, 0.012), ry, rand(-0.022, 0.022), 'YXZ')).setPosition(x, -0.02, z);
+      for (const [k, g] of Object.entries(carParts(type))) this.addStatic(g.clone().applyMatrix4(pose), mats[k]);
+      const c = Math.abs(Math.cos(ry)), s = Math.abs(Math.sin(ry));
+      const hx = (W * c + L * s) / 2 * 0.96, hz = (W * s + L * c) / 2 * 0.96;
+      this.addCollider(x - hx, x + hx, z - hz, z + hz, 0, H, { nav: true, metal: true, car: true });
+      if (burning) this.addFire(x + Math.sin(ry) * 1.5, 1.05, z + Math.cos(ry) * 1.5, 1.5, true);
+    });
   }
 
-  car(x, z, ry, burning = false) {
-    const base = normalizedProp(this.assets.models.car.scene, { length: 4.3 });
-    const size = base.userData.size;
-    if (size.x > size.z) {
-      base.children[0].rotation.y = Math.PI / 2;
-      const t = size.x; size.x = size.z; size.z = t;
-    }
-    const tint = burning ? new THREE.Color(0x1c1a18) : new THREE.Color(pick([0x7a7a7a, 0x6a4535, 0x4a5a6a, 0x5a5a48, 0x6a2a2a, 0x8a8070]));
-    base.traverse((o) => {
-      if (o.isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-        o.material = o.material.clone();
-        if (o.material.name === 'carMat') {
-          const t = this.carTexture(o.material.map);
-          if (t) o.material.map = t;
-          o.material.color.setScalar(1);
-        }
-        o.material.color.multiply(tint);
-        o.material.roughness = Math.max(0.55, o.material.roughness ?? 0.6);
-      }
-    });
-    base.position.set(x, 0, z);
-    base.rotation.y = ry;
-    base.rotation.z = rand(-0.03, 0.03);
-    this.group.add(base);
-    const c = Math.abs(Math.cos(ry)), s = Math.abs(Math.sin(ry));
-    const hx = (size.x * c + size.z * s) / 2 * 0.92, hz = (size.x * s + size.z * c) / 2 * 0.92;
-    this.addCollider(x - hx, x + hx, z - hz, z + hz, 0, size.y * 0.9, { nav: true, metal: true });
-    if (burning) this.addFire(x, size.y * 0.75, z, 1.6, true);
+  carMats() {
+    if (this.mat.carBurnt) return this._cars;
+    const m = this.mat, P = this.metalMat;
+    m.carPaint = [0x8a8c90, 0x5e3c30, 0x34485e, 0x5e6048, 0x63302c, 0x9a9484, 0x22262c].map((c) => patchGrime(P(c, { metalness: 0.45, roughness: 0.62 }), { rust: 0.36, mud: 1 }));
+    m.carBurnt = patchGrime(P(0x1c1a19, { metalness: 0.2, roughness: 1.6 }), { rust: 0.62 });
+    m.carGlass = new THREE.MeshStandardMaterial({ color: 0x07090c, roughness: 0.09, metalness: 0.1 });
+    m.carTrim = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.75 });
+    m.carTyre = new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.92 });
+    m.carRim = P(0x8c9096, { metalness: 0.85, roughness: 0.9 });
+    m.carLamp = new THREE.MeshStandardMaterial({ color: 0xa8b0b4, roughness: 0.12, metalness: 0.4 });
+    m.carTail = new THREE.MeshStandardMaterial({ color: 0x5a0808, roughness: 0.2 });
+    return (this._cars = { paint: m.carPaint, burnt: m.carBurnt, glass: m.carGlass, trim: m.carTrim, tyre: m.carTyre, rim: m.carRim, lamp: m.carLamp, tail: m.carTail });
   }
 
   addFire(x, y, z, scale, light) {
@@ -1001,6 +938,7 @@ export class World {
       [16, 19.5, 0], [22, 19.5, 0.05], [34, 19.5, -0.05], [40, 19.5, 0], [16, 30.5, Math.PI], [28, 30.5, Math.PI + 0.05], [37, 30.5, Math.PI], [25, 42, 0.7],
     ];
     for (const c of cars) this.car(c[0], c[1], c[2], !!c[3]);
+    this.startLayout('city:props');
 
     // lamps (sidewalks)
     const lamps = [
@@ -1084,6 +1022,10 @@ export class World {
   /** Atmosphere for wave events: fog multiplier and an optional blood-red sky. Returns [fogColor, density]. */
   setMood({ fog = 1, red = false } = {}) {
     const col = new THREE.Color(red ? 0x2a0e12 : this.def.fog);
+    this.setMist(col, fog);
+    this.clouds.material.uniforms.uFog.value.copy(col);
+    this.clouds.material.uniforms.uMoonCol.value.set(red ? 0xff4030 : this.def.moonColor);
+    this.clouds.material.uniforms.uMoonK.value = red ? 1 : this.def.moon ? 1 : 0.15;
     const dens = this.def.density * fog;
     this.scene.fog.color.copy(col);
     this.scene.fog.density = dens;
@@ -1235,6 +1177,7 @@ export class World {
   update(dt, camPos, focus) {
     this.time += dt;
     this.updateAtmosphere(dt, camPos);
+    this.clouds.material.uniforms.uT.value = this.time;
     for (const b of this.blinkers) b.mesh.visible = (this.time + b.phase) % b.period < b.on;
     this.sky.position.copy(camPos);
     // shadow follows player
@@ -1246,13 +1189,13 @@ export class World {
       if (f.light) f.light.intensity = 60 * (1 - amp + amp * Math.sin(this.time * 17 + f.pos.x) * Math.sin(this.time * 7.3));
     }
     for (const l of this.lampLights) {
-      if (!l.flick) continue;
-      if (this.softFlicker) { l.light.intensity = l.base; continue; }
-      l.t -= dt;
-      if (l.t < 0) {
-        l.light.intensity = Math.random() < 0.5 ? l.base * 0.15 : l.base;
+      l.cur ??= l.base;
+      if (l.flick && this.softFlicker) l.cur = l.base;
+      else if (l.flick && (l.t -= dt) < 0) {
+        l.cur = Math.random() < 0.5 ? l.base * 0.15 : l.base;
         l.t = Math.random() < 0.7 ? rand(0.03, 0.12) : rand(1, 5);
       }
+      l.light.intensity = l.cur * (l.dim ?? 1); // dimmed while a shadow-casting lamp stands in for it
     }
     for (const n of this.neons) {
       if (!n.flick) continue;

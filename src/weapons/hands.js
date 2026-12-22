@@ -6,13 +6,14 @@
 // The left hand is the same template mirrored on X.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { patchArm } from '../gfx/materials.js';
 
 const geoCache = new Map();
 function capsule(r, len) {
   const k = r.toFixed(4) + ':' + len.toFixed(4);
   let g = geoCache.get(k);
   if (!g) {
-    g = new THREE.CapsuleGeometry(r, Math.max(0.001, len - r * 1.2), 3, 8).rotateX(Math.PI / 2).translate(0, 0, -len / 2);
+    g = new THREE.CapsuleGeometry(r, Math.max(0.001, len - r * 1.2), 6, 16).rotateX(Math.PI / 2).translate(0, 0, -len / 2);
     geoCache.set(k, g);
   }
   return g;
@@ -20,7 +21,7 @@ function capsule(r, len) {
 function rbox(x, y, z, rad) {
   const k = 'rb' + [x, y, z, rad].join(':');
   let g = geoCache.get(k);
-  if (!g) geoCache.set(k, (g = new RoundedBoxGeometry(x, y, z, 2, rad)));
+  if (!g) geoCache.set(k, (g = new RoundedBoxGeometry(x, y, z, 5, rad)));
   return g;
 }
 
@@ -32,12 +33,22 @@ function mats() {
     glove: new THREE.MeshStandardMaterial({ color: 0x23252a, roughness: 0.82 }),
     pad: new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.6, metalness: 0.1 }),
     skin: new THREE.MeshStandardMaterial({ color: 0xb98466, roughness: 0.62 }),
-    nail: new THREE.MeshStandardMaterial({ color: 0xd8b0a0, roughness: 0.35 }),
-    sleeve: new THREE.MeshStandardMaterial({ color: 0x3b4430, roughness: 0.95 }),
-    cuff: new THREE.MeshStandardMaterial({ color: 0x2c3324, roughness: 0.95 }),
+    nail: new THREE.MeshStandardMaterial({ color: 0xb08a78, roughness: 0.38 }),
+    sleeve: new THREE.MeshStandardMaterial({ color: 0x33372c, roughness: 0.95 }),
+    cuff: new THREE.MeshStandardMaterial({ color: 0x272b22, roughness: 0.95 }),
     strap: new THREE.MeshStandardMaterial({ color: 0x0e0f11, roughness: 0.5 }),
   };
+  for (const k of ['glove', 'pad', 'strap', 'sleeve', 'cuff']) patchArm(MAT[k], k === 'cuff' || k === 'glove' ? 'knit' : 'cloth');
+  patchArm(MAT.skin, 'skin');
   return MAT;
+}
+
+/** Fingernail: a flattened ellipsoid, mostly sunk into the fingertip. */
+function nail(w, l) {
+  const k = 'n' + w.toFixed(4) + ':' + l.toFixed(4);
+  let g = geoCache.get(k);
+  if (!g) geoCache.set(k, (g = new THREE.SphereGeometry(1, 14, 10).scale(0.0022, w / 2, l / 2)));
+  return g;
 }
 
 // finger layout: base on the palm's front edge, phalanx lengths, radius, fan angle
@@ -97,12 +108,11 @@ export function makeHand(poseName, left = false) {
   back.position.set(0.0135, 0.004, 0.01);
   inner.add(back);
   // thumb muscle on the palm side
-  const thenar = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), M.glove);
-  thenar.scale.set(0.012, 0.017, 0.027);
+  const thenar = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14).scale(0.012, 0.017, 0.027), M.glove);
   thenar.position.set(-0.01, 0.026, 0.01);
   inner.add(thenar);
   // glove cuff with a strap
-  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.032, 0.035, 12).rotateX(Math.PI / 2), M.glove);
+  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.032, 0.035, 28).rotateX(Math.PI / 2), M.glove);
   cuff.scale.set(0.75, 1, 1);
   cuff.position.set(0.001, -0.003, 0.052);
   inner.add(cuff);
@@ -117,9 +127,9 @@ export function makeHand(poseName, left = false) {
     base.rotation.x = F.fan;
     inner.add(base);
     const tip = phalanges(base, F.len, F.r, P.curls[i], fm);
-    const nail = new THREE.Mesh(rbox(0.0035, F.r * 1.3, F.r * 1.4, 0.0015), M.nail);
-    nail.position.set(F.r * 0.75, 0, -F.len[2] + F.r * 0.9);
-    tip.add(nail);
+    const nm = new THREE.Mesh(nail(F.r * 1.25, F.r * 1.5), M.nail);
+    nm.position.set(F.r * 0.74, 0, -F.len[2] + F.r * 0.9);
+    tip.add(nm);
   });
   // thumb: base on the index side near the wrist, aimed along the pose direction
   const tb = new THREE.Group();
@@ -127,8 +137,8 @@ export function makeHand(poseName, left = false) {
   tb.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), new THREE.Vector3(...P.thumb).normalize());
   inner.add(tb);
   const ttip = phalanges(tb, [0.038, 0.03], 0.0102, P.thumbCurl, [M.glove, M.skin]);
-  const tnail = new THREE.Mesh(rbox(0.0035, 0.013, 0.014, 0.0015), M.nail);
-  tnail.position.set(0.0085, 0, -0.022);
+  const tnail = new THREE.Mesh(nail(0.0125, 0.0155), M.nail);
+  tnail.position.set(0.0083, 0, -0.022);
   ttip.add(tnail);
   hand.userData.wrist = new THREE.Vector3(left ? -0.001 : 0.001, -0.004, 0.068);
   return hand;
@@ -146,22 +156,22 @@ export function makeForearm(parent, start, end) {
   parent.add(g);
   // sleeve: starts a bit past the glove cuff, widens toward the elbow
   const s0 = 0.03, sl = len - s0 + 0.08;
-  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, sl, 14, 1, false), M.sleeve);
+  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, sl, 32, 1, false), M.sleeve);
   sleeve.position.y = s0 + sl / 2;
   g.add(sleeve);
   // turned-up cuff and a couple of folds
-  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.041, 0.036, 14), M.cuff);
+  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.041, 0.036, 32), M.cuff);
   cuff.position.y = s0 + 0.02;
   g.add(cuff);
   for (const [y, s] of [[0.12, 1.0], [0.21, 1.06]]) {
     if (y > len) break;
-    const fold = new THREE.Mesh(new THREE.TorusGeometry(0.0405 * s, 0.0035, 6, 16).rotateX(Math.PI / 2), M.sleeve);
+    const fold = new THREE.Mesh(new THREE.TorusGeometry(0.0405 * s, 0.0035, 8, 32).rotateX(Math.PI / 2), M.sleeve);
     fold.position.y = s0 + y;
     fold.rotation.z = (Math.random() - 0.5) * 0.3;
     g.add(fold);
   }
   // bit of bare wrist between glove and cuff
-  const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.027, 0.032, 10), M.skin);
+  const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.027, 0.032, 24), M.skin);
   wrist.position.y = 0.014;
   g.add(wrist);
   return g;

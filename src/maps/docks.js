@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { makeCanvas, canvasTexture, rand, pick } from '../util.js';
+import { patchGround, patchGrime, pbr, ribNormal, tiled } from '../gfx/materials.js';
 
 // "Harbor 9": a rain-soaked container port. Quay and freighter to the north, a gantry crane,
 // two container yards, warehouses on the west/south edges and fenced truck gates to the east.
@@ -8,15 +9,14 @@ const BRANDS = ['NORDLINE', 'KAITO', 'ATLAS', 'MERIDIAN', 'HALCYON', 'TRANSOCEAN
 
 function containerTexture(base, brand) {
   const W = 256, H = 128;
-  const [c, g] = makeCanvas(W, H);
+  const [c, g] = makeCanvas(W * 4, H * 4);
+  g.scale(4, 4);
   g.fillStyle = base;
   g.fillRect(0, 0, W, H);
   // corrugation
   for (let x = 0; x < W; x += 8) {
-    g.fillStyle = 'rgba(255,255,255,0.07)';
-    g.fillRect(x, 0, 3, H);
-    g.fillStyle = 'rgba(0,0,0,0.18)';
-    g.fillRect(x + 4, 0, 3, H);
+    g.fillStyle = 'rgba(0,0,0,0.12)';
+    g.fillRect(x + 5, 0, 2, H);
   }
   // rust and grime
   for (let i = 0; i < 90; i++) {
@@ -45,15 +45,14 @@ function containerTexture(base, brand) {
 
 function corrugatedFacade(base, variant) {
   const S = 512;
-  const [c, g] = makeCanvas(S, S);
+  const [c, g] = makeCanvas(S * 2, S * 2);
   const [ec, eg] = makeCanvas(S, S);
+  g.scale(2, 2);
   g.fillStyle = base;
   g.fillRect(0, 0, S, S);
   for (let x = 0; x < S; x += 10) {
-    g.fillStyle = 'rgba(255,255,255,0.06)';
-    g.fillRect(x, 0, 4, S);
-    g.fillStyle = 'rgba(0,0,0,0.2)';
-    g.fillRect(x + 5, 0, 4, S);
+    g.fillStyle = 'rgba(0,0,0,0.12)';
+    g.fillRect(x + 6, 0, 3, S);
   }
   for (let i = 0; i < 40; i++) {
     const x = rand(0, S), w = rand(4, 24);
@@ -116,29 +115,15 @@ function waterNormal() {
   return t;
 }
 
-export function puddleTexture() {
-  const [c, g] = makeCanvas(128, 128);
-  for (let i = 0; i < 6; i++) {
-    const x = rand(35, 93), y = rand(35, 93), r = rand(22, 40);
-    const grd = g.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, 'rgba(255,255,255,1)');
-    grd.addColorStop(0.7, 'rgba(255,255,255,0.9)');
-    grd.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grd;
-    g.fillRect(0, 0, 128, 128);
-  }
-  return canvasTexture(c, false);
-}
-
 export function buildDocks(w) {
-  const T = w.assets.tex, m = w.mat;
+  const P = w.assets.pbr, m = w.mat;
   // ---------------------------------------------------------------- materials
-  m.slab = new THREE.MeshStandardMaterial({ map: T.asphalt, color: 0x6e7276, roughness: 0.58, metalness: 0.08 });
-  m.quay = new THREE.MeshStandardMaterial({ color: 0x5c5a56, roughness: 0.9 });
-  m.craneY = new THREE.MeshStandardMaterial({ color: 0xc89418, metalness: 0.5, roughness: 0.55 });
-  m.hull = new THREE.MeshStandardMaterial({ color: 0x3a1614, metalness: 0.3, roughness: 0.7 });
-  m.hullTop = new THREE.MeshStandardMaterial({ color: 0x15171a, metalness: 0.3, roughness: 0.7 });
-  m.yellowPaint = new THREE.MeshStandardMaterial({ color: 0xc8a020, roughness: 0.7 });
+  m.slab = patchGround(new THREE.MeshStandardMaterial(pbr(P.asphalt, { color: 0x9a9ea4, normal: 1.2 })), { wet: 0.75, puddles: 0.78, rain: 0.9 });
+  m.quay = w.concreteMat(0x9c988e);
+  m.craneY = patchGrime(w.metalMat(0xc08a18, { metalness: 0.35 }), { rust: 0.42 });
+  m.hull = patchGrime(w.metalMat(0x4a1c18, { metalness: 0.3 }), { rust: 0.5 });
+  m.hullTop = w.metalMat(0x15171a, { metalness: 0.3 });
+  m.yellowPaint = w.metalMat(0xc8a020, { metalness: 0.1 });
   m.rubber = new THREE.MeshStandardMaterial({ color: 0x121214, roughness: 0.95 });
   m.dark = new THREE.MeshStandardMaterial({ color: 0x1a1c20, metalness: 0.6, roughness: 0.5 });
   m.redLight = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 0.2, 0.1), toneMapped: false });
@@ -146,15 +131,14 @@ export function buildDocks(w) {
   m.water = new THREE.MeshStandardMaterial({ color: 0x061014, roughness: 0.08, metalness: 0.6, normalMap: waterNormal(), normalScale: new THREE.Vector2(0.35, 0.35) });
   m.water.normalMap.repeat.set(30, 30);
   m.water.userData.noShadow = true;
-  m.puddle = new THREE.MeshStandardMaterial({ color: 0x1a1e22, roughness: 0.03, metalness: 0.1, opacity: 0.8, alphaMap: puddleTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-  m.puddle.userData.noShadow = true;
+  const ribs = ribNormal();
   m.containers = [
     ['#7a2a1e', 0], ['#1f4a6e', 1], ['#2e5a34', 2], ['#b0601c', 3], ['#5a5e64', 4], ['#8a7a2a', 5], ['#6a2440', 0], ['#2a6a6a', 1],
-  ].map(([col, b]) => new THREE.MeshStandardMaterial({ map: containerTexture(col, BRANDS[b]), roughness: 0.62, metalness: 0.35 }));
+  ].map(([col, b]) => new THREE.MeshStandardMaterial({ map: containerTexture(col, BRANDS[b]), roughness: 0.42, metalness: 0.3, normalMap: tiled(ribs, 32, 1) }));
   for (const [col, v] of [['#4a5a62', 0], ['#6a5444', 1], ['#3e4a42', 2]]) {
     const f = corrugatedFacade(col, v);
     for (const tx of [f.map, f.emissiveMap]) tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
-    w.facades.push(new THREE.MeshStandardMaterial({ map: f.map, emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.0, roughness: 0.6, metalness: 0.4 }));
+    w.facades.push(new THREE.MeshStandardMaterial({ map: f.map, emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.0, roughness: 0.5, metalness: 0.3, normalMap: tiled(ribs, 51.2, 1) }));
   }
   const WH = [3, 4, 5]; // facade indices for warehouses
   w.lampHeads = [];
@@ -202,17 +186,10 @@ export function buildDocks(w) {
     g.translate(-4 + k * 1.0, 0.013, 52);
     w.addStatic(g, m.lineYellow);
   }
-  // rain puddles (glossy patches that catch the sodium lights)
-  for (let i = 0; i < 46; i++) {
-    const x = rand(-56, 56), z = rand(-42, 56), s = rand(2, 6);
-    const g = new THREE.PlaneGeometry(s, s * rand(0.6, 1));
-    g.rotateX(-Math.PI / 2);
-    g.rotateY(rand(0, 6.28));
-    g.translate(x, 0.006, z);
-    w.addStatic(g, m.puddle);
-  }
+  // puddles are part of the ground shader (gfx/materials.js)
 
   // ---------------------------------------------------------------- containers
+  w.startLayout();
   const CL = 12.2, CW = 2.44, CH = 2.6;
   const container = (x, y, z, ry, mat) => w.sbox(CL, CH, CW, mat, x, y + CH / 2, z, ry);
   /** A stack of n containers with one collider. */
@@ -468,6 +445,7 @@ export function buildDocks(w) {
   forklift(-30, -8, Math.PI);
   // wrecked cars in the staff lot
   for (const c of [[44, 4, 1.57], [44, 9.5, 1.6], [50, 4, 1.5, true], [50, 14, 1.62], [-44, 2, 0.1]]) w.car(c[0], c[1], c[2], !!c[3]);
+  w.startLayout('docks:yard');
   // pallets and crates
   for (const [x, z] of [[4, -16], [-10, 40], [20, 2], [-28, 16], [6, 46], [-50, -4]]) w.crateStack(x, z);
   for (let i = 0; i < 14; i++) {

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { makeCanvas, canvasTexture, rand } from '../util.js';
+import { mistUniforms } from '../gfx/mist.js';
+import { gfxTime } from '../gfx/materials.js';
 
 // Atmosphere layered over both maps: light shafts under lamps, low ground mist,
 // drifting ash (city) or wind-blown rain with lightning (docks).
@@ -34,27 +36,6 @@ void main() {
   gl_FragColor = vec4(max(color * a, vec3(0.0)), 1.0);
 }`;
 
-function mistTexture() {
-  const S = 256;
-  const [c, g] = makeCanvas(S, S);
-  g.fillStyle = '#000';
-  g.fillRect(0, 0, S, S);
-  // soft blobs, wrapped so the texture tiles
-  for (let i = 0; i < 70; i++) {
-    const x = rand(0, S), y = rand(0, S), r = rand(20, 70);
-    for (const [ox, oy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
-      const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
-      grd.addColorStop(0, `rgba(255,255,255,${rand(0.08, 0.2)})`);
-      grd.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = grd;
-      g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
-    }
-  }
-  const t = canvasTexture(c, false);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
 export const atmosphereMixin = {
   buildAtmosphere() {
     const D = this.def;
@@ -77,22 +58,7 @@ export const atmosphereMixin = {
       this.group.add(m);
       this.coneMats.push(mat);
     }
-    // ---- low ground mist (two layers drifting against each other)
-    const mt = mistTexture();
-    this.mist = [];
-    for (let i = 0; i < 2; i++) {
-      const tex = mt.clone();
-      tex.needsUpdate = true;
-      tex.repeat.set(9, 9);
-      const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(D.fog).lerp(new THREE.Color(0x8090a0), 0.55), transparent: true, opacity: D.mistOpacity ?? (D.rain ? 0.5 : 0.38), depthWrite: false, blending: THREE.AdditiveBlending });
-      mat.userData.noShadow = true;
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(170, 170).rotateX(-Math.PI / 2), mat);
-      m.position.y = D.mistY ? D.mistY[i] : 0.35 + i * 0.55;
-      m.userData.own = true;
-      m.renderOrder = 2;
-      this.group.add(m);
-      this.mist.push({ m, tex, sx: (i ? -1 : 1) * 0.004, sz: 0.0025 * (i ? 1 : -1) });
-    }
+    this.setMist(new THREE.Color(D.fog));
     // ---- particles that follow the camera: rain or ash
     if (D.rain) {
       const N = this.quality === 'low' ? 1200 : 2200;
@@ -131,11 +97,15 @@ export const atmosphereMixin = {
     }
   },
 
+  /** Ground mist for the current mood (wave events thicken the fog). */
+  setMist(fogColor, k = 1) {
+    const D = this.def;
+    mistUniforms.uMist.value.set((D.mist ?? 0.06) * k, D.mistH ?? 0.8, 0, this.time);
+    mistUniforms.uMistColor.value.copy(fogColor).lerp(new THREE.Color(0x8090a0), 0.3);
+  },
+
   updateAtmosphere(dt, cam) {
-    for (const l of this.mist || []) {
-      l.tex.offset.x += l.sx * dt;
-      l.tex.offset.y += l.sz * dt;
-    }
+    mistUniforms.uMist.value.w = gfxTime.value = this.time;
     if (this.coneMats) for (const m of this.coneMats) m.uniforms.fogDensity.value = this.fogDensity;
     if (this.rain) {
       const R = this.rainData, d = R.drops, pos = this.rain.geometry.attributes.position.array;
@@ -167,8 +137,9 @@ export const atmosphereMixin = {
         this.flashK = Math.max(0, this.flashK - dt * 2.2);
         const flick = this.flashK > 0.55 ? (Math.random() < 0.6 ? 1 : 0.2) : this.flashK;
         this.hemi.intensity = this.hemiBase + flick * 3.2;
+        this.clouds.material.uniforms.uFlash.value = flick;
         this.domeMat.uniforms.top.value.setRGB(0.008 + flick * 0.12, 0.012 + flick * 0.14, 0.02 + flick * 0.18);
-        if (this.flashK === 0) { this.hemi.intensity = this.hemiBase; this.domeMat.uniforms.top.value.set(this.def.skyTop); }
+        if (this.flashK === 0) { this.clouds.material.uniforms.uFlash.value = 0; this.hemi.intensity = this.hemiBase; this.domeMat.uniforms.top.value.set(this.def.skyTop); }
       }
     }
     if (this.ash) {

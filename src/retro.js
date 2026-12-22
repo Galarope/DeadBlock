@@ -4,6 +4,7 @@
 //  slightly reduced colours with a fine ordered dither, and wobbly vertices on the gun and zombies.
 //  Cartoon: cel-shaded lighting (light falls off in hard bands, hard highlights) and inked outlines.
 import * as THREE from 'three';
+import { mistUniforms, MIST_PARS_VERTEX, MIST_VERTEX, MIST_PARS_FRAGMENT, mistFragment } from './gfx/mist.js';
 
 export const RETRO_STYLES = {
   off: null,
@@ -97,10 +98,18 @@ export function retroPatch(sh, mat) {
     sh.uniforms.uToon = toonOn;
     sh.uniforms.uBand = lightBand;
   }
+  // height fog (ground mist) on everything that takes fog
+  if (sh.vertexShader.includes('#include <fog_vertex>') && sh.fragmentShader.includes('#include <fog_fragment>')) {
+    sh.vertexShader = sh.vertexShader.replace('#include <fog_pars_vertex>', MIST_PARS_VERTEX).replace('#include <fog_vertex>', MIST_VERTEX);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <fog_pars_fragment>', MIST_PARS_FRAGMENT).replace('#include <fog_fragment>', mistFragment(mat && mat.blending === THREE.AdditiveBlending));
+    Object.assign(sh.uniforms, mistUniforms);
+  }
 }
 
 // every material that keeps the default hook gets the patch
 THREE.Material.prototype.onBeforeCompile = function (sh) { retroPatch(sh, this); };
+const baseKey = THREE.Material.prototype.customProgramCacheKey;
+THREE.Material.prototype.customProgramCacheKey = function () { return baseKey.call(this) + (this.blending === THREE.AdditiveBlending ? '+add' : ''); };
 
 /** Final pass for the retro styles: upscale the half-res frame, cut colours with dithering, optional CRT. */
 export const RetroShader = {

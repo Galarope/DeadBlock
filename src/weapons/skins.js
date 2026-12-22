@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { retroPatch } from '../retro.js';
+import { WEAR_VERTEX, WEAR_PARS, wearColor, wearRough } from '../gfx/materials.js';
 
 /**
  * Weapon skins: procedural paint jobs evaluated in the gun's own space (no UVs needed),
@@ -126,15 +127,16 @@ function makeSkinMaterial(base, id) {
     sh.uniforms.uSScale = { value: S.scale };
     sh.uniforms.uSGlow = { value: S.glow || 0 };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 skinP;\nvarying vec3 vSkinP;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSkinP = skinP;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 skinP;\nvarying vec3 vSkinP;\n' + WEAR_VERTEX[0])
+      .replace('#include <begin_vertex>', WEAR_VERTEX[1] + '\nvSkinP = skinP;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + GLSL_NOISE)
+      .replace('#include <common>', '#include <common>\n' + GLSL_NOISE + WEAR_PARS)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float skinRough = -1.0, skinMetal = -1.0; vec3 skinGlow = vec3(0.0);
         { ${patternGLSL(S.mode)} }
-        ${isMetalPart && S.mode !== 3 && S.mode !== 5 ? 'diffuseColor.rgb *= 0.82;' : ''}`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (skinRough >= 0.0) roughnessFactor = skinRough;')
+        ${isMetalPart && S.mode !== 3 && S.mode !== 5 ? 'diffuseColor.rgb *= 0.82;' : ''}
+        ${wearColor(isMetalPart, 0.55)}`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (skinRough >= 0.0) roughnessFactor = skinRough;\n' + wearRough(isMetalPart))
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\nif (skinMetal >= 0.0) metalnessFactor = ${isMetalPart ? 'max(skinMetal, 0.35)' : 'skinMetal'};`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += skinGlow;');
     retroPatch(sh, m);

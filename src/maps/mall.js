@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { makeCanvas, canvasTexture, rand, pick } from '../util.js';
+import { patchGround, ribNormal, tileNormal, tiled } from '../gfx/materials.js';
 
 // "Northgate Mall": two floors of shops around a skylit atrium. Two broken escalators and a bridge
 // link the floors; food court and entrances to the north/south on the ground floor, a cinema and an
@@ -22,7 +23,8 @@ const NAMES = [
 
 function tileTexture() {
   const S = 512, n = 4, t = S / n;
-  const [c, g] = makeCanvas(S, S);
+  const [c, g] = makeCanvas(S * 2, S * 2);
+  g.scale(2, 2);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const v = (i + j) % 2 ? 196 : 168;
     g.fillStyle = `rgb(${v},${v - 6},${v - 14})`;
@@ -120,19 +122,20 @@ function plane(w, sx, sz, mat, x, y, z, tile, down = false) {
 }
 
 export function buildMall(w) {
-  const T = w.assets.tex, m = w.mat;
+  const T = w.assets.tex, m = w.mat, C = w.assets.pbr.concrete;
+  const plaster = { normalMap: C.nor, normalScale: new THREE.Vector2(0.45, 0.45) };
   const tileTex = tileTexture();
   const M = (o) => new THREE.MeshStandardMaterial(o);
   Object.assign(m, {
-    tile: M({ map: tileTex, roughness: 0.32, metalness: 0.05, color: 0xb8b4ac }),
-    mallWall: M({ map: panelTexture('#a8a294', 'rgba(60,56,50,0.6)'), roughness: 0.85 }),
-    shopWall: M({ map: panelTexture('#6e6a64', 'rgba(30,28,26,0.6)'), roughness: 0.9 }),
-    ceiling: M({ map: panelTexture('#77777e', 'rgba(25,25,30,0.8)'), roughness: 0.95, emissive: 0x0c0c10 }),
-    shutter: M({ map: shutterTexture(), metalness: 0.6, roughness: 0.5 }),
-    pillar: M({ color: 0x9a968e, roughness: 0.7 }),
-    trim: M({ color: 0x1a1b1e, metalness: 0.6, roughness: 0.4 }),
-    steel: M({ color: 0x8a8e94, metalness: 0.85, roughness: 0.35 }),
-    stepMat: M({ color: 0x45484e, metalness: 0.7, roughness: 0.45 }),
+    tile: patchGround(M({ map: tileTex, roughness: 0.3, color: 0xb0aca4, normalMap: tiled(tileNormal(), 4) }), { macro: 0.45 }),
+    mallWall: M({ map: panelTexture('#a8a294', 'rgba(60,56,50,0.6)'), roughness: 0.85, ...plaster }),
+    shopWall: M({ map: panelTexture('#6e6a64', 'rgba(30,28,26,0.6)'), roughness: 0.9, ...plaster }),
+    ceiling: M({ map: panelTexture('#77777e', 'rgba(25,25,30,0.8)'), roughness: 0.95, ...plaster, emissive: 0x0c0c10 }),
+    shutter: M({ map: shutterTexture(), metalness: 0.5, roughness: 0.42, normalMap: tiled(ribNormal(true), 1, 32) }),
+    pillar: w.concreteMat(0xd8d2c6),
+    trim: w.metalMat(0x1a1b1e, { metalness: 0.6 }),
+    steel: w.metalMat(0x8a8e94, { metalness: 0.85, roughness: 0.75 }),
+    stepMat: w.metalMat(0x45484e, { metalness: 0.7 }),
     railGlass: M({ color: 0x9ab8c8, metalness: 0.2, roughness: 0.05, transparent: true, opacity: 0.22, depthWrite: false }),
     skyGlass: M({ color: 0x8aa0c0, metalness: 0.3, roughness: 0.1, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
     wood: M({ map: T.wood, roughness: 0.7, color: 0x9a7a5a }),
@@ -152,6 +155,7 @@ export function buildMall(w) {
   w.slabs = [];
 
   // ---------------------------------------------------------------- outside: parking strips by the doors
+  w.startLayout();
   plane(w, 160, 160, m.asphalt, 0, -0.004, 0, 8);
   for (const s of [1, -1]) {
     for (let i = -3; i <= 3; i++) box(w, 0.12, 0.02, 4, m.lineWhite, i * 6, 0, s * 60, false);
@@ -160,6 +164,7 @@ export function buildMall(w) {
     w.car(-18, s * 58, Math.PI / 2 + rand(-0.3, 0.3), false);
   }
   w.car(19, 59, 0.4, false);
+  w.startLayout('mall:floors');
 
   // ---------------------------------------------------------------- floors, slab, roof
   plane(w, XW * 2, ZW * 2, m.tile, 0, 0.005, 0, 4);
@@ -306,6 +311,7 @@ export function buildMall(w) {
   box(w, 1.6, 0.8, 0.06, m.screen, 0, 1.3, -22, false);
   // a car crashed through the south doors
   w.car(1.5, -47, 0.35, true);
+  w.startLayout('mall:crash');
   for (const [x, z] of [[-3, -49], [4, -50], [-1.5, -44]]) box(w, rand(0.4, 1), rand(0.2, 0.5), rand(0.4, 1), m.rubble, x, 0, z, false);
 
   // ---------------------------------------------------------------- food court (north, ground floor)

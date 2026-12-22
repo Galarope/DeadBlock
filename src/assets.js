@@ -5,8 +5,8 @@ const BASE = import.meta.env.BASE_URL;
 
 // Models come from the public asset libraries of three.js and Babylon.js:
 //   three.js examples : Soldier.glb
-//   Babylon.js assets : Xbot.glb, HVGirl.glb, ExplodingBarrel.glb, car.glb, TrafficCone
-// Textures: asphalt (PolyHaven via Babylon), cobblestone/crate/wood/flare (Babylon), brick/spark (three.js)
+//   Babylon.js assets : Xbot.glb, HVGirl.glb, ExplodingBarrel.glb, TrafficCone
+// Textures: asphalt, pavement, brick, concrete and painted metal (Poly Haven, CC0), crate/wood/flare (Babylon), spark (three.js)
 export async function loadAssets(onProgress) {
   const manager = new THREE.LoadingManager();
   manager.onProgress = (_url, loaded, total) => onProgress?.(loaded / total);
@@ -22,32 +22,38 @@ export async function loadAssets(onProgress) {
       return t;
     });
 
-  const [xbot, girl, soldier, barrel, car, cone, asphalt, cobble, brick, crate, wood, flare, spark] = await Promise.all([
+  /** Poly Haven set: colour, normal (GL) and packed occlusion / roughness / metalness. */
+  const set = async (name, colour = true) => {
+    const [map, nor, arm] = await Promise.all([colour ? tex(name + '_diff_1k.jpg') : null, tex(name + '_nor_gl_1k.jpg', false), tex(name + '_arm_1k.jpg', false)]);
+    return { map, nor, arm };
+  };
+  const pbrReady = Promise.all([set('asphalt_02'), set('concrete_pavement'), set('red_brick_03'), set('concrete_wall_006'), set('green_metal_rust', false)]);
+
+  const [xbot, girl, soldier, barrel, cone, crate, wood, flare, spark] = await Promise.all([
     model('Xbot.glb'),
     model('HVGirl.glb'),
     model('Soldier.glb'),
     model('ExplodingBarrel.glb'),
-    model('car.glb'),
     model('cone/TrafficCone.gltf'),
-    tex('asphalt_02_diff_1k.jpg'),
-    tex('floor.png'),
-    tex('brick_diffuse.jpg'),
     tex('crate.png'),
     tex('wood.jpg'),
     tex('Flare2.png'),
     tex('spark1.png'),
   ]);
 
+  const [asphalt, pavement, brick, concrete, metal] = await pbrReady;
+
   // Strip any lights shipped inside the props (they would change light counts).
-  for (const g of [barrel, car, cone]) {
+  for (const g of [barrel, cone]) {
     const lights = [];
     g.scene.traverse((o) => o.isLight && lights.push(o));
     lights.forEach((l) => l.parent.remove(l));
   }
 
   return {
-    models: { xbot, girl, soldier, barrel, car, cone },
-    tex: { asphalt, cobble, brick, crate, wood, flare, spark },
+    models: { xbot, girl, soldier, barrel, cone },
+    tex: { crate, wood, flare, spark },
+    pbr: { asphalt, pavement, brick, concrete, metal },
   };
 }
 
