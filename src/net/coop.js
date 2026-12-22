@@ -453,6 +453,10 @@ export class Coop {
       case 'wave': this.ready.clear(); g.netWave(m); return;
       case 'clear': this.ready.clear(); g.wave = m.n; g.waveCleared(m.b); this.spec = -1; return;
       case 'live': g.netLive(m.id); return;
+      case 'obj+': g.objectives.begin(m); return;
+      case 'objs': g.objectives.applyState(m); return;
+      case 'objn': g.objectives.killNest(m.i); return;
+      case 'obj-': g.objectives.end(m); return;
       case 'flare': g.addFlare(V(m.p)); return;
       case 'feed': g.hud.feed(m.x, m.c); return;
       case 'banner': g.hud.banner(m.x, m.s, m.d, m.c); return;

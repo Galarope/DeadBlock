@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BUMP } from './gfx/materials.js';
-import { retroPatch } from './retro.js';
+import { mistPatch } from './gfx/mist.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { rand, pick, clamp, damp, raySphere, rayCapsule, radialTexture } from './util.js';
 import { lifeAdd } from './progress.js';
@@ -231,7 +231,7 @@ function applyZombieSkin(mat, fr, p) {
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + SKIN_FRAG)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(mix(max(roughnessFactor, 0.62), 0.95, cloth), 0.22, blood);')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n  normal = heightBump(-vViewPosition, normal, relief);');
-    retroPatch(sh, mat);
+    mistPatch(sh, mat);
   };
   mat.customProgramCacheKey = () => 'zombieSkin';
   mat.userData.U = U;
@@ -443,6 +443,8 @@ export class ZombieManager {
       limbHp: { armL: Math.max(30, 0.45 * T.hp * hpScale), armR: Math.max(30, 0.45 * T.hp * hpScale), legL: Math.max(40, 0.55 * T.hp * hpScale), legR: Math.max(40, 0.55 * T.hp * hpScale) },
       severed: { armL: null, armR: null, legL: null, legR: null }, crawl: false, crawlT: 0, crawlHk: 0.95 * k, bleedT: 0,
       // level of detail
+      // objectives: wp = where a runaway is heading, lure = how much it prefers the generator to players
+      wp: null, wpT: 0, lure: Math.random(),
       animDt: 0, lodSlot: (Math.random() * 12) | 0, shadow: null,
     });
     z.lastPos.copy(pos);
@@ -611,7 +613,7 @@ export class ZombieManager {
         z.los = dist < 35 && z.navForce <= 0 && F.nav.clearLine(z.pos.x, z.pos.z, P.x, P.z);
       }
       if (dist < 1.6 || z.los) _dir.set(dx / (dist || 1), 0, dz / (dist || 1));
-      else F.nav.direction(z.pos.x, z.pos.z, _dir);
+      else F.nav.direction(z.pos.x, z.pos.z, _dir, tg.field || F.nav.dist);
       return;
     }
     z.los = false;
@@ -632,7 +634,8 @@ export class ZombieManager {
   /** Chase the nearest living player (re-picked now and then; another floor counts as further). */
   pickTarget(z, targets, dt) {
     z.tgtT = (z.tgtT || 0) - dt;
-    if (z.tgt && z.tgtT > 0 && !z.tgt.dead && targets.includes(z.tgt)) return z.tgt;
+    const lure = this.game.objectives?.lure;
+    if (!z.wp && z.tgt && z.tgtT > 0 && !z.tgt.dead && (targets.includes(z.tgt) || z.tgt === lure)) return z.tgt;
     z.tgtT = rand(0.5, 0.9);
     let best = null, bd = Infinity;
     for (const t of targets) {
@@ -640,7 +643,9 @@ export class ZombieManager {
       const d = Math.hypot(t.pos.x - z.pos.x, t.pos.z - z.pos.z) + (Math.abs(t.pos.y - z.baseY) > 1.7 ? 30 : 0);
       if (d < bd) { bd = d; best = t; }
     }
-    z.tgt = best || z.tgt || targets[0];
+    if (z.wp && bd > 2.2) best = z.wp; // the runaway only fights when cornered
+    else if (lure && z.lure < 0.6 && bd > 3.5 && !z.T.boss && !z.T.spit && !z.T.scream) best = lure;
+    z.tgt = best || (z.tgt && targets.includes(z.tgt) ? z.tgt : targets[0]);
     return z.tgt;
   }
 
@@ -702,7 +707,7 @@ export class ZombieManager {
     if (z.chargeState === 'run') { z.yaw = z.chargeDir; dy = 0; }
 
     // ---- attack
-    const reach = T.range * (T.boss ? 1 : z.k / (z.k > 1.1 ? 1.15 : 1)) * (z.crawl ? 0.85 : 1) + 0.1;
+    const reach = T.range * (T.boss ? 1 : z.k / (z.k > 1.1 ? 1.15 : 1)) * (z.crawl ? 0.85 : 1) + 0.1 + (tg.reach || 0);
     const pAlive = !tg.dead;
     if (!z.attacking && pAlive && level && dist < reach && z.attackCd <= 0 && !z.vaultT && (!z.crawl || z.crawlT > 0.6) && !z.spitT && !z.screamT && z.chargeState !== 'wind') {
       z.attacking = true;
@@ -738,7 +743,7 @@ export class ZombieManager {
     // ---- locomotion
     let sp = z.spOverride ?? z.speed;
     // arcade catch-up: far-off zombies (mostly hidden in fog) close the gap faster
-    if (dist > 28 && !z.T.boss) sp *= 1 + Math.min(1.2, (dist - 28) / 20);
+    if (dist > 28 && !z.T.boss && !z.wp) sp *= 1 + Math.min(1.2, (dist - 28) / 20);
     sp *= this.speedMul;
     if (z.buffT > 0) sp *= 1.45;
     if (z.hold) sp = 0;

@@ -6,6 +6,7 @@ import { clamp } from '../util.js';
 import { SKINS, SKIN_ORDER, skinSwatch, skinUniforms } from '../weapons/skins.js';
 import { TRAPS, TRAP_ORDER } from '../traps.js';
 import { actKey } from '../settings.js';
+import { hasObjective } from '../objectives.js';
 import { masteryOf, masteryBonus, canPrestige, prestigeWeapon, masteryBadge, MAX_PRESTIGE } from '../progress.js';
 
 const $ = (id) => document.getElementById(id);
@@ -177,6 +178,7 @@ export class Shop {
         break;
       }
     }
+    g.saveRun();
     this.render();
   }
 
@@ -227,7 +229,7 @@ export class Shop {
     const g = this.g;
     if (g.versus.on) return g.versus.shopText();
     if (g.phase !== 'intermission') return '';
-    return `Wave ${g.wave + 1} starts when ${g.coop.active ? 'everyone is' : 'you are'} ready` + (g.coop.active ? g.coop.readyText() : '');
+    return `Wave ${g.wave + 1} starts when ${g.coop.active ? 'everyone is' : 'you are'} ready` + (g.coop.active ? g.coop.readyText() : '') + (hasObjective(g.wave + 1) ? ' · <b class="objnext">bonus objective</b>' : '');
   }
 
   render() {
@@ -351,7 +353,7 @@ export class Shop {
     this.body.innerHTML = `<div class="cards">
       ${item('ammoall', 'Ammo Crate', 'Refill reserve ammo for every weapon you own. One crate per break between waves.', g.ammoCrateUsed || this.allAmmoFull(), g.ammoCrateUsed ? 'Used this break' : 'Ammo full')}
       ${item('armor', 'Body Armor', '+50 armor (max 100). Armor absorbs 60% of damage.', p.armor >= 100, 'Armor full')}
-      ${item('nades', 'Frag Grenades x2', `Throw with G. Carrying ${g.grenades}/8.`, g.grenades >= 8, 'Full')}
+      ${item('nades', 'Frag Grenades x2', `Throw with ${actKey('grenade')}. Carrying ${g.grenades}/8.`, g.grenades >= 8, 'Full')}
       ${perks}
     </div>`;
   }

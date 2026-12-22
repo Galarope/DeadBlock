@@ -3,7 +3,7 @@ import { WEAPONS, WEAPON_ORDER, SLOTS, computeStats, defaultLoadout, ATTACHMENTS
 import { masteryBonus } from '../progress.js';
 import { buildGun, disposeGun } from './gunModel.js';
 import { clamp, damp, lerp, rand, smooth, approach } from '../util.js';
-import { skinUniforms } from './skins.js';
+import { SKINS, skinUniforms } from './skins.js';
 
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -114,6 +114,28 @@ export class WeaponController {
     w.mag = w.stats.mag;
     w.reserve = w.stats.reserve;
     return w;
+  }
+
+  /** Saved run: every weapon with its attachments and ammo. */
+  snapshot() {
+    const list = Object.values(this.owned).map((w) => ({ id: w.id, lo: { ...w.loadout }, att: [...w.ownedAtt], mag: w.mag, res: w.reserve }));
+    return { list, cur: this.pendingId || this.currentId, last: this.lastId };
+  }
+
+  /** Give a saved arsenal back (after reset, and once the perks are set: they change the stats). */
+  restore(s) {
+    for (const o of s.list || []) {
+      if (!WEAPONS[o.id]) continue;
+      const w = this.give(o.id);
+      for (const a of o.att || []) w.ownedAtt.add(a);
+      for (const slot of SLOTS) if (WEAPONS[o.id].slots[slot].includes(o.lo?.[slot])) w.loadout[slot] = o.lo[slot];
+      if (SKINS[o.lo?.skin]) w.loadout.skin = o.lo.skin;
+      this.rebuild(o.id);
+      w.mag = clamp(o.mag | 0, 0, w.stats.mag);
+      w.reserve = clamp(o.res | 0, 0, w.stats.reserve);
+    }
+    if (this.owned[s.cur]) this.equip(s.cur, true);
+    this.lastId = this.owned[s.last] ? s.last : null;
   }
 
   rebuild(id) {

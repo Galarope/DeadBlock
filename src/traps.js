@@ -139,6 +139,26 @@ export class TrapManager {
     if (id === 'oil') { t.radius = 3.2; t.lit = 0; t.life = 240; }
     this.list.push(t);
     if (owner !== co.myId) this.g.audio.thud?.(this.g.audio.ctx?.currentTime ?? 0, 0.3, 90, t.pos);
+    return t;
+  }
+
+  /** Saved run: the bag and the traps on the ground (burning oil is left out). */
+  snapshot() {
+    const placed = this.list.filter((t) => !t.dead && !(t.lit > 0) && !(t.id === 'turret' && t.ammo <= 0))
+      .map((t) => ({ id: t.id, p: t.pos.toArray(), y: t.yaw, life: t.life, ammo: t.ammo }));
+    return { inv: { ...this.inv }, sel: this.sel, placed };
+  }
+
+  restore(s) {
+    if (!s) return;
+    for (const k of TRAP_ORDER) this.inv[k] = Math.max(0, s.inv?.[k] | 0);
+    if (TRAPS[s.sel]) this.sel = s.sel;
+    for (const o of s.placed || []) {
+      const t = this.add(o.id, new THREE.Vector3(...o.p), o.y, this.g.coop.myId);
+      if (!t) continue;
+      if (o.life > 0) t.life = o.life;
+      if (o.ammo > 0) t.ammo = o.ammo;
+    }
   }
 
   byId(tid) {

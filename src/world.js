@@ -1184,14 +1184,11 @@ export class World {
     this.moon.position.copy(focus).addScaledVector(this.moonDir, 60);
     this.moon.target.position.copy(focus);
     for (const f of this.fires) {
-      // cartoon light bands turn every intensity change into a jump of whole bands: keep lights steady there
-      const amp = this.softFlicker ? 0.05 : 0.25;
-      if (f.light) f.light.intensity = 60 * (1 - amp + amp * Math.sin(this.time * 17 + f.pos.x) * Math.sin(this.time * 7.3));
+      if (f.light) f.light.intensity = 60 * (0.75 + 0.25 * Math.sin(this.time * 17 + f.pos.x) * Math.sin(this.time * 7.3));
     }
     for (const l of this.lampLights) {
       l.cur ??= l.base;
-      if (l.flick && this.softFlicker) l.cur = l.base;
-      else if (l.flick && (l.t -= dt) < 0) {
+      if (l.flick && (l.t -= dt) < 0) {
         l.cur = Math.random() < 0.5 ? l.base * 0.15 : l.base;
         l.t = Math.random() < 0.7 ? rand(0.03, 0.12) : rand(1, 5);
       }

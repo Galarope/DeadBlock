@@ -1,19 +1,18 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { GradingShader } from './grading.js';
-import { RETRO_STYLES, RetroShader, OutlineShader, retroSnap, retroAll, retroTex, toonOn, lightBand } from './retro.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AOPass } from './gfx/ao.js';
 import { GroundReflection } from './gfx/reflection.js';
 import { ShadowLamps } from './gfx/lamps.js';
 import { mistUniforms } from './gfx/mist.js';
 
-import { settings, saveSettings, loadBest, saveBest, applyCrosshair, isBound, actKey, ACTIONS, bindKey, resetKeys, keyLabel } from './settings.js';
+import { settings, saveSettings, loadBest, saveBest, applyCrosshair, isBound, actKey, ACTIONS, bindKey, resetKeys, keyLabel, onLayoutChange } from './settings.js';
 import { addWeaponXP, lifeAdd, lifeMax, submitRun, recordOf, getProfile, masteryOf } from './progress.js';
 import { Input } from './input.js';
 import { AudioSys } from './audio.js';
@@ -23,13 +22,15 @@ import { Effects } from './effects.js';
 import { Player } from './player.js';
 import { ZombieManager, ZTYPES, BOSS_TYPES } from './zombies.js';
 import { WeaponController } from './weapons/controller.js';
-import { WEAPONS } from './weapons/defs.js';
+import { WEAPONS, PERKS } from './weapons/defs.js';
 import { TrapManager } from './traps.js';
 import { initGunMaterials } from './weapons/gunModel.js';
 import { HUD } from './ui/hud.js';
 import { Shop } from './ui/shop.js';
 import { rand, clamp, pick, makeCanvas, canvasTexture, radialTexture } from './util.js';
 import { WAVE_MODS, LIVE_EVENTS, noMods, rollMods, modsFrom } from './events.js';
+import { Objectives } from './objectives.js';
+import { loadRun, storeRun, clearRun } from './save.js';
 import { Coop } from './net/coop.js';
 import { Versus } from './net/versus.js';
 
@@ -53,24 +54,8 @@ class ViewmodelPass extends Pass {
     renderer.autoClear = false;
     renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
     renderer.clearDepth();
-    retroAll.value = 1;
     renderer.render(this.scene, this.camera);
-    retroAll.value = 0;
     renderer.autoClear = ac;
-  }
-}
-
-/** Cartoon outline pass: needs the depth of the buffer it reads. */
-class OutlinePass extends ShaderPass {
-  constructor(strength, fade) {
-    super(OutlineShader);
-    this.uniforms.uStrength.value = strength;
-    this.uniforms.uFade.value = fade;
-    this.enabled = false;
-  }
-  render(renderer, writeBuffer, readBuffer, dt, mask) {
-    this.uniforms.tDepth.value = readBuffer.depthTexture;
-    super.render(renderer, writeBuffer, readBuffer, dt, mask);
   }
 }
 
@@ -124,6 +109,7 @@ export class Game {
     // last resort against Ctrl+W outside fullscreen (or in Firefox / Safari): ask before leaving a game in progress
     addEventListener('beforeunload', (e) => {
       if (this.state !== 'play') return;
+      this.saveRun();
       e.preventDefault();
       e.returnValue = '';
     });
@@ -149,6 +135,8 @@ export class Game {
     this.weapons.reset();
     this.shop = new Shop(this);
     this.coop = new Coop(this);
+    this.objectives = new Objectives(this);
+    this.objectives.prepare();
     this.setupExtras();
     this.lamps = new ShadowLamps(this.scene);
     this.syncLights();
@@ -168,7 +156,7 @@ export class Game {
   setupRenderer() {
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }));
     r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 1.15;
+    r.toneMappingExposure = 1.4;
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     document.getElementById('app').appendChild(r.domElement);
@@ -200,29 +188,12 @@ export class Game {
     this.ao.enabled = false;
     this.composer.addPass(this.ao);
     this.mirror = new GroundReflection();
-    this.outlineWorld = new OutlinePass(1, 75);
-    this.composer.addPass(this.outlineWorld);
     this.composer.addPass(new ViewmodelPass(this.vmScene, this.vmCamera));
-    this.outlineVM = new OutlinePass(0.9, 1000); // no distance fade: the background behind the gun reads as "far"
-    this.outlineVM.uniforms.uNear.value = this.vmCamera.near;
-    this.outlineVM.uniforms.uFar.value = this.vmCamera.far;
-    this.composer.addPass(this.outlineVM);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.55, 0.45, 0.88);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradingShader);
     this.composer.addPass(this.grade);
-    // retro styles: the composer renders small, this quad blows it up to the screen
-    this.retroQuad = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(RetroShader.uniforms),
-      vertexShader: RetroShader.vertexShader,
-      fragmentShader: RetroShader.fragmentShader,
-      depthTest: false,
-      depthWrite: false,
-    }));
-    this.retro = null;
-    this.retroSnap = retroSnap;
-
     addEventListener('resize', () => this.onResize());
   }
 
@@ -340,47 +311,17 @@ export class Game {
         if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => (m.needsUpdate = true));
       });
     }
-    this.bloom.enabled = q === 'high';
-    this.applyRetro();
-  }
-
-  applyRetro() {
-    const S = RETRO_STYLES[settings.retro] || null;
-    const toon = !!(S && S.toon);
-    const R = (this.retro = S && !toon ? S : null); // low-res retro path
-    this.toon = toon;
-    // contact shadows, ground reflections and lamp shadows: high quality, modern style only
-    const full = settings.quality === 'high' && !S;
+    // bloom, contact shadows, ground reflections and lamp shadows: high quality only
+    const full = q === 'high';
+    this.bloom.enabled = full;
     this.ao.enabled = full;
     this.mirror.enabled = full;
     this.lamps.setEnabled(full);
-    const depth = toon || full;
-    const samples = R ? 0 : 4;
     for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      let dirty = false;
-      if (rt.samples !== samples) { rt.samples = samples; dirty = true; }
-      if (depth && !rt.depthTexture) { rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height, THREE.FloatType); dirty = true; }
-      if (!depth && rt.depthTexture) { rt.depthTexture.dispose(); rt.depthTexture = null; dirty = true; }
-      if (dirty) rt.dispose();
-    }
-    this.composer.renderToScreen = !R;
-    this.bloom.enabled = settings.quality === 'high' && !R; // bloom radius is in pixels: at low res it hazes the screen
-    this.outlineWorld.enabled = this.outlineVM.enabled = toon;
-    toonOn.value = toon ? 1 : 0;
-    retroTex.value = R ? R.texel : 0;
-    lightBand.value = R ? R.band || 0 : 0;
-    this.renderer.toneMappingExposure = toon ? 1.5 : 1.4;
-    const gu = this.grade.uniforms;
-    gu.uSat.value = toon ? 1.3 : 1.08;
-    gu.uVignette.value = toon ? 0.25 : 0.42;
-    document.body.classList.toggle('retro', !!R);
-    if (R) {
-      const u = this.retroQuad.material.uniforms;
-      u.uLevels.value = R.levels;
-      u.uDither.value = R.dither;
-      u.uCrt.value = R.crt ? 1 : 0;
-      u.uChroma.value = R.chroma ? 1 : 0;
-      u.uPix.value = R.pix || 1;
+      if (full === !!rt.depthTexture) continue; // the contact shadows read the depth
+      if (full) rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height, THREE.FloatType);
+      else { rt.depthTexture.dispose(); rt.depthTexture = null; }
+      rt.dispose();
     }
     this.onResize();
   }
@@ -388,25 +329,10 @@ export class Game {
   onResize() {
     const w = innerWidth, h = innerHeight;
     this.renderer.setSize(w, h);
-    const R = this.retro;
-    if (R) {
-      // full resolution: the retro look comes from textures, light levels and colours, not a blurry image
-      const pr = this.renderer.getPixelRatio(), lw = Math.round(w * pr), lh = Math.round(h * pr);
-      this.composer.setPixelRatio(1);
-      this.composer.setSize(lw, lh);
-      this.retroQuad.material.uniforms.uRes.value.set(lw, lh);
-      // vertex wobble on a coarse 640x360-like grid so it stays visible at any resolution
-      retroSnap.value.set(R.snap ? (180 * w) / h : 0, R.snap ? 180 : 0);
-    } else {
-      this.composer.setPixelRatio(this.renderer.getPixelRatio());
-      this.composer.setSize(w, h);
-      retroSnap.value.set(0, 0);
-    }
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
     const t1 = this.composer.renderTarget1;
     this.mirror.setSize(t1.width, t1.height);
-    const ink = Math.max(1.4, t1.height / 620); // line width in pixels
-    this.outlineWorld.uniforms.uTexel.value.set(ink / t1.width, ink / t1.height);
-    this.outlineVM.uniforms.uTexel.value.set(ink / t1.width, ink / t1.height);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.vmCamera.aspect = w / h;
@@ -424,6 +350,7 @@ export class Game {
       if (a.startsWith('coop')) this.coop.ui(a);
       else if (a === 'play') this.showMapSelect();
       else if (a === 'map') this.startGame(t.dataset.map);
+      else if (a === 'continue') this.continueRun();
       else if (a === 'mapback') this.showMenu();
       else if (a === 'resume') this.resume();
       else if (a === 'quit') this.quitToMenu();
@@ -461,12 +388,13 @@ export class Game {
     mus.oninput = () => { settings.musicVolume = +mus.value; updA(); saveSettings(); };
     sfx.oninput = () => { settings.sfxVolume = +sfx.value; this.audio.setSfxVolume(settings.sfxVolume); updA(); saveSettings(); };
     q.onchange = () => { settings.quality = q.value; saveSettings(); this.applyQuality(); };
-    const rs = $('set-retro');
-    rs.value = settings.retro;
-    rs.onchange = () => { settings.retro = rs.value; saveSettings(); this.applyRetro(); };
     const fs = $('set-fullscreen');
     fs.value = settings.fullscreen ? 'on' : 'off';
     fs.onchange = () => { settings.fullscreen = fs.value === 'on'; saveSettings(); };
+    const sf = $('set-fps');
+    sf.value = settings.showFps ? 'on' : 'off';
+    sf.onchange = () => { settings.showFps = sf.value === 'on'; saveSettings(); this.showFps(); };
+    this.showFps();
     const cs = $('set-cross'), cst = $('set-cstyle'), cc = $('set-ccolor');
     cs.value = settings.crossSize;
     cst.value = settings.crossStyle;
@@ -482,6 +410,13 @@ export class Game {
     cc.onchange = () => { settings.crossColor = cc.value; saveSettings(); updCross(); };
 
     this.setupRebind();
+    // the keyboard layout is known (or changed): refresh every key hint on screen
+    onLayoutChange(() => {
+      if (this.hud) this.hud.last = {};
+      this.renderBinds();
+      if (this.shop?.isOpen) this.shop.render();
+    });
+    this.renderBinds();
     this.input.onLockChange = (locked) => {
       if (!locked && this.state === 'play' && !this.shopOpen && !this.player.dead) this.pause();
     };
@@ -523,7 +458,7 @@ export class Game {
 
   /** While waiting for a key, swallow the next key / mouse press before the game sees it. */
   setupRebind() {
-    const RESERVED = /^(Escape|Digit[1-9]|F\d+|Meta\w*)$/;
+    const RESERVED = /^(Escape|Digit\d|F\d+|Meta\w*)$/;
     const take = (code) => {
       const r = this.rebinding;
       if (code === 'Escape') return this.stopRebind();
@@ -604,6 +539,9 @@ export class Game {
     $('pause').classList.add('hidden');
     $('gameover').classList.add('hidden');
     this.hud.show(false);
+    const run = loadRun();
+    $('btn-continue').classList.toggle('hidden', !run);
+    if (run) $('continue-info').textContent = `${MAPS[run.map]?.name || run.map} · wave ${run.wave + 1}`;
     $('menu-records').innerHTML = Object.keys(MAPS).map((id) => {
       const r = recordOf(id);
       return r.wave ? `<span><b>${MAPS[id].name}</b> wave ${r.wave} · ${r.score.toLocaleString()} pts</span>` : '';
@@ -612,6 +550,8 @@ export class Game {
 
   showMapSelect() {
     $('menu').classList.add('hidden');
+    const run = loadRun();
+    $('save-note').textContent = run ? `Your saved run (${MAPS[run.map]?.name || run.map}, wave ${run.wave + 1}) will be replaced once you clear the first wave.` : '';
     for (const el of document.querySelectorAll('.mapcard')) {
       el.classList.toggle('last', el.dataset.map === settings.map);
       const r = recordOf(el.dataset.map);
@@ -638,9 +578,17 @@ export class Game {
     this.syncLights();
     this.captureEnvironment();
     this.renderer.compile(this.scene, this.camera);
+    this.objectives.prepare();
   }
 
-  startGame(mapId = settings.map) {
+  /** Pick up the saved run where it was: in the break before the next wave. */
+  continueRun() {
+    const run = loadRun();
+    if (!run || !MAPS[run.map]) return;
+    this.startGame(run.map, run);
+  }
+
+  startGame(mapId = settings.map, run = null) {
     this.audio.init();
     if (mapId !== settings.map) { settings.map = mapId; saveSettings(); }
     this.loadMap(mapId);
@@ -649,7 +597,7 @@ export class Game {
     $('gameover').classList.add('hidden');
     $('pause').classList.add('hidden');
     this.closePanel();
-    this.newGame();
+    this.newGame(run);
     this.input.lock();
   }
 
@@ -659,6 +607,10 @@ export class Game {
     this.input.releaseAll();
     $('pause-coop').classList.toggle('hidden', !this.coop.active);
     $('pause-coop').textContent = this.versus.on ? 'Versus: the match keeps running. Click RESUME to get back in.' : 'Co-op: the game keeps running. Click RESUME to get back in.';
+    const run = this.coop.active ? null : loadRun();
+    $('pause-save').textContent = this.coop.active ? '' : this.canSave() ? `Saved. You can quit and continue at wave ${this.wave + 1}.`
+      : run && run.id === this.runId ? `Quitting now takes you back to the start of wave ${run.wave + 1}.` : 'The first save happens when you clear a wave.';
+    this.saveRun();
     $('pause').classList.remove('hidden');
   }
 
@@ -670,6 +622,7 @@ export class Game {
   }
 
   quitToMenu() {
+    this.saveRun();
     this.coop.leave();
     this.versus.stop();
     this.paused = false;
@@ -710,7 +663,8 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- game flow
-  newGame() {
+  /** run: a saved run to pick up again (solo). */
+  newGame(run = null) {
     this.versus.setup(this.coop.active ? this.coop.vs : null);
     this.zombies.clear();
     this.traps.clear();
@@ -738,11 +692,50 @@ export class Game {
     this.zombies.nidSeq = 0;
     this.coop.onNewGame();
     this.hud.show(true);
+    this.objectives.last = null;
+    this.runId = run ? run.id : Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     if (this.versus.on) { this.versus.begin(); return; }
+    if (run) { this.restoreRun(run); return; }
     this.hud.banner(this.world.def.name.toUpperCase(), (this.world.def.hold || 'Hold the block.') + ` Press ${actKey('armory')} to visit the armory before the first wave.`, 4.5, 'title');
   }
 
+  /** A run can be saved in the break between two waves, solo only. */
+  canSave() {
+    return this.state === 'play' && this.phase === 'intermission' && this.wave > 0 && !this.coop.active && !this.versus.on && !this.player.dead;
+  }
+
+  saveRun() {
+    if (!this.canSave()) return;
+    const p = this.player;
+    storeRun({
+      id: this.runId, map: this.world.mapId, wave: this.wave, cash: this.cash, score: this.score, grenades: this.grenades,
+      stats: { ...this.stats }, crate: this.ammoCrateUsed, time: Math.round((performance.now() - this.runStart) / 1000),
+      perks: { ...p.perks }, armor: p.armor, weapons: this.weapons.snapshot(), traps: this.traps.snapshot(), obj: this.objectives.last,
+    });
+  }
+
+  /** The rest of newGame for a saved run. */
+  restoreRun(s) {
+    const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0), p = this.player;
+    this.wave = Math.floor(num(s.wave));
+    this.cash = num(s.cash);
+    this.score = num(s.score);
+    this.grenades = Math.min(8, num(s.grenades));
+    for (const k of Object.keys(this.stats)) this.stats[k] = num(s.stats?.[k]);
+    this.ammoCrateUsed = !!s.crate;
+    this.runStart = performance.now() - num(s.time) * 1000;
+    for (const id of Object.keys(PERKS)) if (num(s.perks?.[id])) p.perks[id] = Math.min(PERKS[id].max, Math.floor(s.perks[id]));
+    p.maxHealth = 100 + 50 * (p.perks.tough | 0);
+    p.health = p.maxHealth;
+    p.armor = Math.min(100, num(s.armor));
+    this.weapons.restore(s.weapons);
+    this.traps.restore(s.traps);
+    this.objectives.last = s.obj || null;
+    this.hud.banner('WELCOME BACK', `${this.world.def.name} · wave ${this.wave + 1} is next · ${actKey('armory')} for the armory`, 4.5, 'title');
+  }
+
   clearEntities() {
+    this.objectives?.clear();
     for (const p of this.projectiles) this.scene.remove(p.mesh);
     for (const p of this.pickups) this.scene.remove(p.mesh);
     for (const a of this.stuck) this.scene.remove(a.mesh);
@@ -761,6 +754,7 @@ export class Game {
 
   startWave() {
     if (this.phase !== 'intermission') return;
+    this.saveRun(); // quitting during the wave comes back here
     this.wave++;
     this.phase = 'wave';
     this.setMods(rollMods(this.wave));
@@ -778,6 +772,7 @@ export class Game {
     for (const k of this.mods.list) this.hud.feed(`${WAVE_MODS[k].name}: ${WAVE_MODS[k].desc}`, WAVE_MODS[k].good ? 'buy' : 'warn');
     if (this.shopOpen) this.closeShop();
     this.coop.emit({ t: 'wave', n: this.wave, mods: this.mods.list, sub });
+    this.objectives.onWaveStart(this.wave);
   }
 
   /** Co-op client: the host started a wave. */
@@ -805,6 +800,7 @@ export class Game {
   }
 
   waveCleared(bonus = 250 + this.wave * 75) {
+    if (!this.coop.client) this.objectives.onWaveCleared();
     this.coop.emit({ t: 'clear', n: this.wave, b: bonus });
     this.phase = 'intermission';
     this.setMods(noMods());
@@ -815,7 +811,10 @@ export class Game {
     this.player.health = this.player.maxHealth; // back to full health for the break
     this.ammoCrateUsed = false;
     this.audio.waveClear();
-    this.hud.banner(`WAVE ${this.wave} CLEARED`, `+$${bonus} bonus · Press ${actKey('armory')} to open the armory`, 4, 'clear');
+    const ob = this.objectives.paid;
+    const extra = this.time - ob.t < 1.5 ? `Objective +$${ob.n.toLocaleString()} · ` : ''; // both at once: one banner
+    this.hud.banner(`WAVE ${this.wave} CLEARED`, `${extra}+$${bonus} bonus · Press ${actKey('armory')} to open the armory`, 4, 'clear');
+    this.saveRun();
   }
 
   maxAlive() {
@@ -850,12 +849,17 @@ export class Game {
     return list[Math.min(list.length - 1, Math.floor(Math.random() * Math.min(list.length, 6)))];
   }
 
+  /** How strong this wave's zombies are. */
+  waveScales() {
+    const n = this.wave, M = this.mods;
+    return { hpScale: (1 + (n - 1) * 0.12) * M.hp, speedScale: (1 + Math.min(0.35, (n - 1) * 0.025)) * M.speed, dmgScale: (1 + (n - 1) * 0.05) * M.dmg, attackScale: M.attack };
+  }
+
   updateDirector(dt) {
     // no timer between waves: the next one starts when the player (every player in co-op) is ready
     if (this.phase === 'intermission') return;
     const n = this.wave;
-    const M = this.mods;
-    const scales = { hpScale: (1 + (n - 1) * 0.12) * M.hp, speedScale: (1 + Math.min(0.35, (n - 1) * 0.025)) * M.speed, dmgScale: (1 + (n - 1) * 0.05) * M.dmg, attackScale: M.attack };
+    const scales = this.waveScales();
     // random live events
     this.liveT -= dt;
     if (this.liveT <= 0) {
@@ -863,6 +867,8 @@ export class Game {
       if (n >= 2 && Math.random() < 0.65 && this.zombies.count >= 3) this.triggerLive(pick(Object.keys(LIVE_EVENTS)), scales);
     }
     this.spawnT -= dt;
+    // the wave ran out while an objective is still going: a trickle keeps up the pressure
+    if (this.spawnT <= 0 && this.toSpawn <= 0 && this.objectives.blocksClear() && this.zombies.count < 4 + n / 2) this.toSpawn = 3;
     if (this.spawnT <= 0 && this.toSpawn > 0 && this.zombies.count < this.maxAlive()) {
       const room = this.maxAlive() - this.zombies.count;
       const pack = Math.min(this.toSpawn, room, Math.floor(rand(3, 5 + n / 2)));
@@ -885,7 +891,7 @@ export class Game {
       this.bannerAll(T.name.toUpperCase(), tips[type], 3.2, 'boss');
       this.sfxAll('roar', sp, T.pitch);
     }
-    if (this.toSpawn <= 0 && !this.bossPending && this.zombies.count === 0) this.waveCleared();
+    if (this.toSpawn <= 0 && !this.bossPending && this.zombies.count === 0 && !this.objectives.blocksClear()) this.waveCleared();
   }
 
   // ---------------------------------------------------------------- combat
@@ -934,8 +940,9 @@ export class Game {
     if (!stopped && wh) {
       end.copy(wh.point);
       if (wh.barrel) {
-        this.damageBarrel(wh.barrel, s.damage * dmgBoost);
-        this.effects.impact(wh.point, wh.normal, true);
+        this.damageBarrel(wh.barrel, s.damage * dmgBoost * (wh.barrel.nest ? mul : 1));
+        if (wh.barrel.nest) this.effects.blood(wh.point, dir, 1);
+        else this.effects.impact(wh.point, wh.normal, true);
       } else {
         this.effects.impact(wh.point, wh.normal, !!wh.collider?.metal);
         if (Math.random() < 0.35) this.audio.impact(wh.point, !!wh.collider?.metal);
@@ -984,6 +991,7 @@ export class Game {
   /** Hurt a player: the local one directly, another one over the network. */
   damageTarget(t, amount, from, { shake = 0, push = null } = {}) {
     if (!t || t.dead) return;
+    if (t.obj) { this.objectives.hurtGenerator(amount); return; }
     if (!t.local) { this.coop.hurt(t.id, amount, from, shake, push); return; }
     this.damagePlayer(amount, from);
     if (shake) this.player.addShake(shake);
@@ -1036,6 +1044,7 @@ export class Game {
       pts.push(wh ? wh.point.clone() : origin.clone().addScaledVector(fwd, range * 0.6));
       this.effects.lightning(pts, 0.1, 0.022);
       if (wh) this.effects.impact(wh.point, wh.normal, true);
+      if (wh?.barrel) this.damageBarrel(wh.barrel, s.damage * (this.powerups.rage > 0 ? 2 : 1));
       return;
     }
     const chain = [first];
@@ -1225,7 +1234,17 @@ export class Game {
       this.player.addShake(0.22);
       this.audio.meleeHit(_v3.copy(z.hips));
     }
-    return targets.length > 0;
+    let nest = false;
+    for (const b of this.world.barrels) {
+      if (!b.nest || !b.alive || Math.abs(b.home.y - P.y) > 1.5) continue;
+      const dx = b.pos.x - P.x, dz = b.pos.z - P.z, d = Math.hypot(dx, dz);
+      if (d > 2.7 || (dx * fwd.x + dz * fwd.z) / (d || 1) < 0.45) continue;
+      nest = true;
+      this.effects.blood(_v3.copy(b.pos), _v2.set(dx, 0, dz).normalize(), 1.4);
+      this.audio.meleeHit(b.pos);
+      this.damageBarrel(b, 150 * dmgBoost);
+    }
+    return nest || targets.length > 0;
   }
 
   damagePlayer(amount, from) {
@@ -1266,6 +1285,10 @@ export class Game {
     for (const b of this.world.barrels) {
       if (!b.alive) continue;
       const d = b.pos.distanceTo(pos);
+      if (b.nest) {
+        if (d < radius + 0.7) this.objectives.hitNest(b, damage * clamp(1 - (d - 0.7) / (radius + 0.5), 0.25, 1), owner);
+        continue;
+      }
       if (d < radius * 0.9 && d > 0.2) this.barrelQueue.push({ b, t: 0.12 + Math.random() * 0.1 });
     }
     const P = this.player.pos;
@@ -1286,6 +1309,7 @@ export class Game {
 
   damageBarrel(b, amount, owner = this.coop.myId) {
     if (!b.alive) return;
+    if (b.nest) { this.objectives.hitNest(b, amount, owner); return; }
     if (this.coop.client) { this.coop.send({ t: 'barrel', i: this.world.barrels.indexOf(b), d: amount }); return; }
     b.lastOwner = owner;
     b.hp -= amount;
@@ -1335,6 +1359,7 @@ export class Game {
   }
 
   onZombieKilled(z, opts) {
+    this.objectives.onZombieKilled(z);
     const head = opts.part === 'head';
     const owner = opts.owner ?? z.lastOwner ?? this.coop.myId;
     let reward = z.T.reward + (head ? Math.round(z.T.reward * 0.5) : 0);
@@ -1403,6 +1428,7 @@ export class Game {
     }
     this.hud.banner('YOU DIED', `Wave ${this.wave} · ${this.stats.kills} kills`, 3, 'dead');
     this.deathTimer = 2.8;
+    clearRun(this.runId); // no second chance from the save
   }
 
   gameOver() {
@@ -1606,6 +1632,7 @@ export class Game {
     const now = performance.now();
     let dt = (now - this.last) / 1000;
     this.last = now;
+    this.countFps(dt);
     dt = Math.min(dt, 0.05);
     // co-op games keep running behind the pause menu
     if (this.state === 'play' && (!this.paused || this.coop.active)) this.update(dt);
@@ -1613,6 +1640,25 @@ export class Game {
     this.audio.updateMusic(dt, this.musicMood());
     this.render();
     this.input.endFrame();
+  }
+
+  showFps() {
+    $('fps').classList.toggle('hidden', !settings.showFps);
+  }
+
+  /** Frames per second, averaged over half a second. */
+  countFps(dt) {
+    const f = this._fps || (this._fps = { n: 0, t: 0 });
+    if (dt > 1) { f.n = f.t = 0; return; } // the tab was in the background
+    f.n++;
+    f.t += dt;
+    if (f.t < 0.5) return;
+    if (settings.showFps) {
+      const v = Math.round(f.n / f.t), e = $('fps');
+      e.textContent = v + ' FPS';
+      e.className = v < 30 ? 'bad' : v < 50 ? 'mid' : '';
+    }
+    f.n = f.t = 0;
   }
 
   /** What the soundtrack should be doing right now. */
@@ -1664,6 +1710,7 @@ export class Game {
     }
     this.zombies.update(dt);
     this.traps.update(dt);
+    if (!this.versus.on) this.objectives.update(dt);
     if (!this.coop.client && !this.versus.on && this.targets().some((t) => !t.dead)) this.updateDirector(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
@@ -1724,6 +1771,7 @@ export class Game {
       this.vmCamera.updateProjectionMatrix();
     }
 
+    this.lamps.update(dt, this.world, this.camera.position); // the camera also follows teammates when spectating
     this.world.update(dt, this.camera.position, p.pos);
     this.effects.update(dt);
     this.updateLaser();
@@ -1765,20 +1813,11 @@ export class Game {
     this.vmScene.visible = showVM;
     const gu = this.grade.uniforms;
     gu.uTime.value = this.time;
-    this.world.softFlicker = this.toon;
     gu.uRedMood.value = this.mods && this.mods.red && this.state === 'play' ? 0.35 : 0;
-    gu.uGrain.value = settings.quality === 'low' || this.retro || this.toon ? 0 : 0.045;
-    gu.uCA.value = this.retro || this.toon ? 0 : 0.0018;
+    gu.uGrain.value = settings.quality === 'low' ? 0 : 0.045;
     this.syncLights();
     this.mirror.render(this.renderer, this.scene, this.camera, [...this.world.mirrorHide, this.world.rain, this.effects.bloodDecals.mesh, this.effects.holes.mesh], [...this.zombies.alive, ...this.zombies.dying]);
     this.composer.render();
-    if (this.retro) {
-      const u = this.retroQuad.material.uniforms;
-      u.tDiffuse.value = this.composer.readBuffer.texture;
-      u.uTime.value = this.time;
-      this.renderer.setRenderTarget(null);
-      this.retroQuad.render(this.renderer);
-    }
   }
 }
 

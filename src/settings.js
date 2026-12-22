@@ -6,13 +6,13 @@ const defaults = {
   volume: 0.8,
   musicVolume: 0.6,
   sfxVolume: 1,
-  retro: 'off', // off | ps1 | crt | 8bit
   quality: 'high', // low | medium | high
   crossSize: 1, // crosshair scale
   crossStyle: 'cross', // cross | crossdot | dot | circle
   crossColor: '#ffffff',
   map: 'city', // city | docks
   name: '', // co-op name
+  showFps: true,
   fullscreen: true, // fullscreen in play, so the browser's shortcuts (Ctrl+W...) can be blocked
 };
 
@@ -24,7 +24,7 @@ try {
 }
 
 export const settings = Object.assign({}, defaults, stored);
-if (settings.retro === '8bit') settings.retro = 'dither';
+delete settings.retro; // the retro and cartoon styles are gone
 
 export function saveSettings() {
   try {
@@ -113,6 +113,41 @@ export function bindKey(action, slot, code) {
 
 export const isBound = (action, code) => !!code && settings.keys[action].includes(code);
 
+// ---------------------------------------------------------------- keyboard layout
+// Bindings are physical keys ('KeyW' is the key left of E, printed Z on a French keyboard), which is what
+// movement needs; labels show what is printed on the player's own keyboard. Chromium tells the layout,
+// elsewhere a French browser means AZERTY until the keys pressed say otherwise.
+const printed = {};
+const AZERTY = {
+  KeyQ: 'A', KeyW: 'Z', KeyA: 'Q', KeyZ: 'W', KeyM: ',', Semicolon: 'M', Comma: ';', Period: ':', Slash: '!', Quote: 'Ù', Backslash: '*',
+  BracketLeft: '^', BracketRight: '$', Minus: ')', Equal: '=', Backquote: '²', IntlBackslash: '<',
+};
+const layoutListeners = [];
+/** Call fn whenever key labels may have changed. */
+export const onLayoutChange = (fn) => layoutListeners.push(fn);
+
+function setPrinted(map) {
+  let changed = false;
+  for (const [code, ch] of map) {
+    const c = ch.length === 1 ? ch.toUpperCase() : '';
+    if (!c.trim() || /^(Digit|Numpad)/.test(code) || printed[code] === c) continue;
+    printed[code] = c;
+    changed = true;
+  }
+  if (changed) for (const fn of layoutListeners) fn();
+}
+
+if (navigator.keyboard?.getLayoutMap) {
+  const read = () => navigator.keyboard.getLayoutMap().then((m) => setPrinted(m), () => {});
+  read();
+  addEventListener('focus', read); // the layout can be switched while the game is open
+} else {
+  if (/^fr(-(FR|BE))?$/i.test(navigator.language || '')) setPrinted(Object.entries(AZERTY));
+  addEventListener('keydown', (e) => {
+    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) setPrinted([[e.code, e.key]]);
+  }, true);
+}
+
 const NAMES = {
   Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'Mouse 4', Mouse4: 'Mouse 5',
   ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift', ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl', AltLeft: 'L-Alt', AltRight: 'R-Alt',
@@ -121,6 +156,7 @@ const NAMES = {
 };
 export function keyLabel(code) {
   if (!code) return '—';
+  if (printed[code]) return printed[code];
   if (NAMES[code]) return NAMES[code];
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);

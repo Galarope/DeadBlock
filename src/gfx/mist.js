@@ -7,19 +7,19 @@ export const mistUniforms = {
   uMistColor: { value: new THREE.Color(0x404850) },
 };
 
-export const MIST_PARS_VERTEX = /* glsl */ `
+const MIST_PARS_VERTEX = /* glsl */ `
 #ifdef USE_FOG
   varying float vFogDepth;
   varying vec3 vFogW;
 #endif
 `;
-export const MIST_VERTEX = /* glsl */ `
+const MIST_VERTEX = /* glsl */ `
 #ifdef USE_FOG
   vFogDepth = - mvPosition.z;
   vFogW = cameraPosition + vec3(dot(viewMatrix[0].xyz, mvPosition.xyz), dot(viewMatrix[1].xyz, mvPosition.xyz), dot(viewMatrix[2].xyz, mvPosition.xyz));
 #endif
 `;
-export const MIST_PARS_FRAGMENT = /* glsl */ `
+const MIST_PARS_FRAGMENT = /* glsl */ `
 #ifdef USE_FOG
   uniform vec3 fogColor;
   varying float vFogDepth;
@@ -53,7 +53,7 @@ export const MIST_PARS_FRAGMENT = /* glsl */ `
 #endif
 `;
 /** Additive materials (glows, light shafts) fade out in fog instead of turning into fog-coloured patches. */
-export const mistFragment = (additive) => /* glsl */ `
+const mistFragment = (additive) => /* glsl */ `
 #ifdef USE_FOG
   #ifdef FOG_EXP2
     float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
@@ -66,3 +66,16 @@ export const mistFragment = (additive) => /* glsl */ `
     : 'gl_FragColor.rgb = mix(mix(gl_FragColor.rgb, uMistColor, mistF), fogColor, fogFactor);'}
 #endif
 `;
+
+/** Swap a built-in material's fog step for the misty one (call from custom onBeforeCompile hooks too). */
+export function mistPatch(sh, mat) {
+  if (!sh.vertexShader.includes('#include <fog_vertex>') || !sh.fragmentShader.includes('#include <fog_fragment>')) return;
+  sh.vertexShader = sh.vertexShader.replace('#include <fog_pars_vertex>', MIST_PARS_VERTEX).replace('#include <fog_vertex>', MIST_VERTEX);
+  sh.fragmentShader = sh.fragmentShader.replace('#include <fog_pars_fragment>', MIST_PARS_FRAGMENT).replace('#include <fog_fragment>', mistFragment(mat && mat.blending === THREE.AdditiveBlending));
+  Object.assign(sh.uniforms, mistUniforms);
+}
+
+// every material that keeps the default hook gets the patch
+THREE.Material.prototype.onBeforeCompile = function (sh) { mistPatch(sh, this); };
+const baseKey = THREE.Material.prototype.customProgramCacheKey;
+THREE.Material.prototype.customProgramCacheKey = function () { return baseKey.call(this) + (this.blending === THREE.AdditiveBlending ? '+add' : ''); };

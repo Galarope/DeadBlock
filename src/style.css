@@ -111,6 +111,29 @@ button { font-family: var(--font); cursor: pointer; }
 #banner.clear #bannertext { color: var(--acc); }
 #banner.title #bannertext { font-size: 84px; }
 
+#fps { position: fixed; left: 28px; top: 5px; z-index: 30; font-size: 13px; letter-spacing: 1px; color: #9f9; text-shadow: 0 1px 2px #000; pointer-events: none; }
+#fps.mid { color: var(--gold); }
+#fps.bad { color: var(--red); }
+
+/* objectives */
+#banner.objective #bannertext { font-size: 50px; letter-spacing: 6px; color: var(--gold); }
+#objbox { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); width: min(400px, 40vw); display: none; text-align: center; }
+#objbox .oname2 { font-size: 16px; letter-spacing: 4px; color: var(--gold); margin-bottom: 4px; }
+#objbox .track { height: 9px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,200,58,.6); }
+#objbox .track div { height: 100%; width: 0; background: linear-gradient(90deg, #b87a10, #ffc83a); transition: width .15s; }
+#objbox .osub { font-size: 15px; color: #ddd; margin-top: 4px; }
+#objbox em { font-style: normal; color: #fff; }
+#objbox em.low { color: var(--red); }
+#objmarks div { position: fixed; left: 0; top: 0; display: none; text-align: center; color: var(--gold); line-height: 1; will-change: transform; }
+#objmarks i { display: block; font-style: normal; font-size: 24px; }
+#objmarks span { font-size: 13px; color: #fff; }
+#objmarks .edge { opacity: .75; }
+.objnext { color: var(--gold); font-weight: 400; }
+
+/* saved run */
+#btn-continue small { display: block; font-size: 14px; font-weight: 400; letter-spacing: 1px; margin-top: 2px; }
+#pause-save, #save-note { color: #aaa; letter-spacing: 1px; margin: 0; min-height: 20px; }
+
 #prompt { position: fixed; left: 50%; bottom: 200px; transform: translateX(-50%); font-size: 18px; padding: 8px 16px; background: rgba(0,0,0,.45); border-radius: 6px; display: none; }
 #reloadhint { position: fixed; left: 50%; top: calc(50% + 46px); transform: translateX(-50%); font-size: 16px; letter-spacing: 3px; color: var(--gold); display: none; }
 

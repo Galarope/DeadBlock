@@ -13,7 +13,7 @@ export class HUD {
     this.root = $('hud');
     this.els = {};
     for (const id of ['cross', 'hitmarker', 'hurt', 'lowhp', 'dmgind', 'wave', 'zleft', 'cash', 'score', 'combo', 'hpfill', 'hptext', 'armorfill', 'armorrow',
-      'trapbox', 'nadekey', 'wname', 'watts', 'amag', 'ares', 'nades', 'wbar', 'banner', 'bannertext', 'bannersub', 'prompt', 'powerups', 'bossbar', 'bossfill', 'bossname', 'scope', 'popups', 'reloadhint', 'killfeed', 'mods', 'vsbar']) {
+      'trapbox', 'nadekey', 'wname', 'watts', 'amag', 'ares', 'nades', 'wbar', 'banner', 'bannertext', 'bannersub', 'prompt', 'powerups', 'bossbar', 'bossfill', 'bossname', 'scope', 'popups', 'reloadhint', 'killfeed', 'mods', 'vsbar', 'objbox', 'objmarks']) {
       this.els[id] = $(id);
     }
     this.last = {};
@@ -34,6 +34,13 @@ export class HUD {
       this.pool.push({ el: d, life: 0, max: 1, pos: new THREE.Vector3(), vy: 0, active: false });
     }
     this.poolIdx = 0;
+    this.objEls = ['.oname2', '.track div', '.osub'].map((q) => this.els.objbox.querySelector(q));
+    this.markEls = Array.from({ length: 3 }, () => {
+      const d = document.createElement('div');
+      d.innerHTML = '<i></i><span></span>';
+      this.els.objmarks.appendChild(d);
+      return d;
+    });
     this.radarCtx = $('radar').getContext('2d');
     this.radarT = 0;
   }
@@ -259,10 +266,56 @@ export class HUD {
       c.fillStyle = enemy ? '#ff3b30' : m.s.dead ? 'rgba(120,140,120,.7)' : '#5dff8a';
       c.beginPath(); c.arc(rx * (d > R - 6 ? 1 : k), ry * (d > R - 6 ? 1 : k), 4, 0, Math.PI * 2); c.fill();
     }
+    // objectives: gold diamonds, pinned to the rim when far away
+    c.fillStyle = '#ffc83a';
+    for (const m of g.objectives.marks()) {
+      const dx = m.x - p.pos.x, dz = m.z - p.pos.z;
+      let rx = (dx * cy - dz * sy) * k, ry = (dx * sy + dz * cy) * k;
+      const d = Math.hypot(rx, ry);
+      if (d > R - 7) { rx *= (R - 7) / d; ry *= (R - 7) / d; }
+      c.beginPath(); c.moveTo(rx, ry - 6); c.lineTo(rx + 5, ry); c.lineTo(rx, ry + 6); c.lineTo(rx - 5, ry); c.closePath(); c.fill();
+    }
     // player arrow
     c.fillStyle = '#fff';
     c.beginPath(); c.moveTo(0, -7); c.lineTo(5, 5); c.lineTo(0, 2.5); c.lineTo(-5, 5); c.closePath(); c.fill();
     c.restore();
+  }
+
+  // ---------------------------------------------------------------- objective
+  objective() {
+    const g = this.g, O = g.objectives, e = this.els, on = !!O.cur && !g.versus.on;
+    this.set('objOn', on, (v) => { e.objbox.style.display = v ? 'block' : 'none'; });
+    const marks = on ? O.marks() : [];
+    if (on) {
+      const s = O.status(), [name, fill, sub] = this.objEls;
+      this.set('objN', s.name, (v) => (name.textContent = v));
+      this.set('objF', (Math.max(0, Math.min(1, s.frac)) * 100).toFixed(1), (v) => (fill.style.width = v + '%'));
+      this.set('objS', s.text + '|' + s.time, () => (sub.innerHTML = s.text + (s.time ? ` · <em class="${s.time <= 15 ? 'low' : ''}">${s.time} s</em>` : '')));
+    }
+    // markers in the world, kept on the edge of the screen when out of view
+    const cam = g.camera, W = innerWidth, H = innerHeight, mx = 60, my = 90;
+    this.markEls.forEach((el, i) => {
+      const m = marks[i];
+      if (!m || g.player.dead) { el.style.display = 'none'; return; }
+      _v.set(m.x, m.y, m.z).applyMatrix4(cam.matrixWorldInverse);
+      const behind = _v.z > -0.1;
+      if (behind) _v.z = -0.1; // keeps its side: left stays left
+      _v.applyMatrix4(cam.projectionMatrix);
+      let x = _v.x, y = _v.y;
+      const lx = 1 - (2 * mx) / W, ly = 1 - (2 * my) / H;
+      const over = Math.max(Math.abs(x) / lx, Math.abs(y) / ly);
+      const edge = behind || over > 1;
+      if (edge) { x /= over || 1; y /= over || 1; }
+      const d = Math.hypot(m.x - g.player.pos.x, m.z - g.player.pos.z);
+      el.style.display = 'block';
+      el.className = edge ? 'edge' : '';
+      el.style.transform = `translate(${((x * 0.5 + 0.5) * W).toFixed(1)}px,${((-y * 0.5 + 0.5) * H).toFixed(1)}px) translate(-50%,-50%)`;
+      if (el._k !== m.icon + Math.round(d)) {
+        el._k = m.icon + Math.round(d);
+        el.children[0].textContent = m.icon;
+        el.children[1].textContent = Math.round(d) + ' m';
+      }
+    });
   }
 
   // ---------------------------------------------------------------- per frame
@@ -400,6 +453,7 @@ export class HUD {
       e.prompt.style.display = v ? 'block' : 'none';
     });
 
+    this.objective();
     this.radar(dt);
 
     // floating damage numbers

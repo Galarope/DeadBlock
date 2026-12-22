@@ -9,6 +9,7 @@
   </head>
   <body>
     <div id="app"></div>
+    <div id="fps" class="hidden"></div>
 
     <!-- ============================== HUD -->
     <div id="hud" class="hidden">
@@ -33,6 +34,8 @@
         <div id="powerups"></div>
       </div>
       <div id="vsbar"></div>
+      <div id="objbox"><div class="oname2"></div><div class="track"><div></div></div><div class="osub"></div></div>
+      <div id="objmarks"></div>
       <div id="killfeed"></div>
       <div id="combo"></div>
       <div id="bossbar"><div id="bossname">ABOMINATION</div><div class="track"><div id="bossfill"></div></div></div>
@@ -87,6 +90,7 @@
       <div class="logo">DEAD<span>BLOCK</span></div>
       <p class="tag">Arcade zombie survival. Hold the block. Kill the horde.</p>
       <div class="menu-buttons">
+        <button class="big hidden" id="btn-continue" data-ui="continue">CONTINUE<small id="continue-info"></small></button>
         <button class="big" data-ui="play">PLAY</button>
         <button data-ui="coop">MULTIPLAYER</button>
         <button data-ui="records">Records</button>
@@ -155,12 +159,14 @@
           <div class="mtext"><b>NORTHGATE MALL</b><span>Two floors, one atrium</span><p>Shops on two levels, broken escalators, a bridge over the atrium, a food court, a cinema and an arcade.</p></div>
         </button>
       </div>
+      <p id="save-note"></p>
       <div class="menu-buttons row"><button data-ui="mapback">Back</button></div>
     </div>
 
     <div id="pause" class="screen hidden dim">
       <h2>PAUSED</h2>
       <p id="pause-coop" class="coop-pause hidden">Co-op: the game keeps running. Click RESUME to get back in.</p>
+      <p id="pause-save"></p>
       <div class="menu-buttons">
         <button class="big" data-ui="resume">RESUME</button>
         <button data-ui="controls">Controls</button>
@@ -256,13 +262,10 @@
             <option value="low">Low (fastest)</option>
           </select>
         </label>
-        <label>Graphics style
-          <select id="set-retro">
-            <option value="off">Modern</option>
-            <option value="ps1">Retro 90s (low-res, wobbly 3D)</option>
-            <option value="crt">Retro 90s + CRT screen</option>
-            <option value="dither">Retro dithered (few colors)</option>
-            <option value="toon">Cartoon (cel shading + outlines)</option>
+        <label>FPS counter
+          <select id="set-fps">
+            <option value="on">On</option>
+            <option value="off">Off</option>
           </select>
         </label>
         <label>Fullscreen in game
@@ -283,7 +286,7 @@
         <p class="hint">Click a key to change it, then press the new key or mouse button. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> clears it.</p>
         <div class="binds" id="binds"></div>
         <div class="keys fixed">
-          <div><kbd>Mouse</kbd> Look · <kbd>1</kbd>–<kbd>7</kbd> / <kbd>Wheel</kbd> Switch weapon · <kbd>Esc</kbd> Pause</div>
+          <div><kbd>Mouse</kbd> Look · <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> / <kbd>Wheel</kbd> Switch weapon · <kbd>Esc</kbd> Pause</div>
         </div>
         <div class="row2"><button data-ui="resetkeys">Reset defaults</button><button data-ui="back">Done</button></div>
       </div>

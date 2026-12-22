@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { retroPatch } from '../retro.js';
+import { mistPatch } from '../gfx/mist.js';
 import { WEAR_VERTEX, WEAR_PARS, wearColor, wearRough } from '../gfx/materials.js';
 
 /**
@@ -139,7 +139,7 @@ function makeSkinMaterial(base, id) {
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (skinRough >= 0.0) roughnessFactor = skinRough;\n' + wearRough(isMetalPart))
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\nif (skinMetal >= 0.0) metalnessFactor = ${isMetalPart ? 'max(skinMetal, 0.35)' : 'skinMetal'};`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += skinGlow;');
-    retroPatch(sh, m);
+    mistPatch(sh, m);
   };
   m.customProgramCacheKey = () => 'wskin:' + id + ':' + (isMetalPart ? 'm' : 'b');
   return m;

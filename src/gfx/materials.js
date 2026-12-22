@@ -1,8 +1,8 @@
 // Surface shading on top of the standard materials: wet ground, buildings with recessed windows and
-// rooms behind them, worn gun metal, skin and cloth. Everything ends with retroPatch, so the retro and
-// cartoon styles keep working.
+// rooms behind them, worn gun metal, skin and cloth. Everything ends with mistPatch, so the
+// ground mist covers them too.
 import * as THREE from 'three';
-import { retroPatch } from '../retro.js';
+import { mistPatch } from './mist.js';
 import { reflUniforms } from './reflection.js';
 import { makeCanvas, canvasTexture, rand } from '../util.js';
 
@@ -79,7 +79,7 @@ float wNoise(vec3 x) {
 function hook(mat, key, fn) {
   mat.onBeforeCompile = (sh) => {
     fn(sh);
-    retroPatch(sh, mat);
+    mistPatch(sh, mat);
   };
   mat.customProgramCacheKey = () => key;
   return mat;
