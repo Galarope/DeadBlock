@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { rand, clamp } from './util.js';
 import { actKey } from './settings.js';
+import { propObject } from './gfx/props.js';
 
 /** Purchasable traps. Hold T to aim the placement ghost, release to deploy. Y cycles the trap type. */
 export const TRAPS = {
@@ -245,7 +246,11 @@ export class TrapManager {
       slick.renderOrder = 1;
       g.add(slick);
       if (!ghost) {
-        const drum = this.mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.85, 12), M.dark, 0.6, 0.3, -0.5);
+        // an oil drum knocked onto its side
+        const drum = new THREE.Group(), body = propObject(this.g.assets.props.drum, { height: 0.85 });
+        body.position.y = -0.425;
+        drum.add(body);
+        drum.position.set(0.6, 0.3, -0.5);
         drum.rotation.z = Math.PI / 2;
         g.add(drum);
       }

@@ -312,6 +312,13 @@ button { font-family: var(--font); cursor: pointer; }
 #menu-records { display: flex; flex-direction: column; gap: 4px; align-items: center; color: var(--gold); font-size: 16px; letter-spacing: 1px; margin-top: 10px; }
 #menu-records b { color: #fff; margin-right: 6px; letter-spacing: 2px; }
 .mtext em.rec { margin-top: 6px; font-style: normal; font-size: 13px; letter-spacing: 1px; color: var(--gold); }
+.credits { display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.45; color: #ccc; user-select: text; }
+.credits h3 { margin-bottom: 4px; }
+.credits h4 { margin: 14px 0 2px; font-size: 17px; letter-spacing: 2px; color: var(--gold); }
+.credits ul { margin: 0; padding-left: 18px; }
+.credits li { margin: 3px 0; }
+.credits p { margin: 0; }
+.credits a { color: var(--acc); }
 .panel.wide { width: 640px; max-height: 86vh; overflow-y: auto; }
 .rtable { width: 100%; border-collapse: collapse; font-size: 15px; }
 .rtable th { text-align: left; color: #889; font-weight: 400; font-size: 13px; letter-spacing: 1px; padding: 4px 6px; border-bottom: 1px solid var(--line); }

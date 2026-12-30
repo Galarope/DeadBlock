@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadSounds } from './audio.js';
+import { addLods, lighten } from './gfx/lod.js';
+import { loadProps } from './gfx/props.js';
 
 const BASE = import.meta.env.BASE_URL;
 
-// Models come from the public asset libraries of three.js and Babylon.js:
-//   three.js examples : Soldier.glb
-//   Babylon.js assets : Xbot.glb, HVGirl.glb, ExplodingBarrel.glb, TrafficCone
-// Textures: asphalt, pavement, brick, concrete and painted metal (Poly Haven, CC0), crate/wood/flare (Babylon), spark (three.js)
+// Models, textures, icons, sounds and music are free assets made without generative AI.
+// Every one is listed with its creator and license in CREDITS.md (also shown in the menu):
+// add a line there with any new file.
 export async function loadAssets(onProgress) {
   const manager = new THREE.LoadingManager();
   manager.onProgress = (_url, loaded, total) => onProgress?.(loaded / total);
@@ -22,12 +24,24 @@ export async function loadAssets(onProgress) {
       return t;
     });
 
+  /** A texture that is not a colour map (normals...). */
+  const data = (name) => tex(name, false);
+  /** Black-and-white icon used to build the pickup boxes. */
+  const images = new THREE.ImageLoader(manager);
+  const icon = (name) => images.loadAsync(BASE + 'icons/' + name + '.svg');
+
   /** Poly Haven set: colour, normal (GL) and packed occlusion / roughness / metalness. */
   const set = async (name, colour = true) => {
     const [map, nor, arm] = await Promise.all([colour ? tex(name + '_diff_1k.jpg') : null, tex(name + '_nor_gl_1k.jpg', false), tex(name + '_arm_1k.jpg', false)]);
     return { map, nor, arm };
   };
-  const pbrReady = Promise.all([set('asphalt_02'), set('concrete_pavement'), set('red_brick_03'), set('concrete_wall_006'), set('green_metal_rust', false)]);
+  const pbrReady = Promise.all([set('asphalt_02'), set('concrete_pavement'), set('red_brick_03'), set('concrete_wall_006'), set('green_metal_rust', false),
+    set('Tiles012'), set('OfficeCeiling001'), set('painted_plaster_wall'), set('worn_plaster_wall'), set('painted_metal_shutter'), set('worn_corrugated_iron'), set('denim_fabric', false)]);
+  const fxReady = Promise.all([tex('fence.png'), tex('moon.jpg'), data('water_nor.jpg'), tex('fx/smoke.png'), tex('fx/blood.png'), tex('fx/hole.png')]);
+  const iconsReady = Promise.all(['ammo', 'health', 'rage', 'bottomless'].map(icon));
+
+  const propsReady = loadProps(gltf);
+  const soundsReady = loadSounds().catch((e) => console.warn('sounds unavailable', e));
 
   const [xbot, girl, soldier, barrel, cone, crate, wood, flare, spark] = await Promise.all([
     model('Xbot.glb'),
@@ -41,9 +55,20 @@ export async function loadAssets(onProgress) {
     tex('spark1.png'),
   ]);
 
-  const [asphalt, pavement, brick, concrete, metal] = await pbrReady;
+  const [asphalt, pavement, brick, concrete, metal, tiles, ceiling, plaster, wornPlaster, shutter, corrugated, fabric] = await pbrReady;
+  const [fence, moon, water, smoke, blood, hole] = await fxReady;
+  fence.repeat.set(0.3, 0.3); // the photo shows a fine mesh: bigger diamonds survive the distance
+  const [ammo, health, rage, bottomless] = await iconsReady;
+  const props = await propsReady;
+  await soundsReady;
 
-  // Strip any lights shipped inside the props (they would change light counts).
+  await Promise.all([...[xbot, girl, soldier].map((m) => addLods(m.scene)), lighten(barrel.scene, 1800), lighten(cone.scene, 1400)]);
+
+  // Strip any lights shipped inside the props (they would change light counts), and the stray
+  // light-bulb mesh that comes with the traffic cone.
+  const bulbs = [];
+  cone.scene.traverse((o) => o.name === 'Bulb' && bulbs.push(o));
+  bulbs.forEach((b) => b.removeFromParent());
   for (const g of [barrel, cone]) {
     const lights = [];
     g.scene.traverse((o) => o.isLight && lights.push(o));
@@ -52,8 +77,10 @@ export async function loadAssets(onProgress) {
 
   return {
     models: { xbot, girl, soldier, barrel, cone },
-    tex: { crate, wood, flare, spark },
-    pbr: { asphalt, pavement, brick, concrete, metal },
+    tex: { crate, wood, flare, spark, fence, moon, water, smoke, blood, hole },
+    icons: { ammo, health, rage, bottomless },
+    props,
+    pbr: { asphalt, pavement, brick, concrete, metal, tiles, ceiling, plaster, wornPlaster, shutter, corrugated, fabric },
   };
 }
 

@@ -326,37 +326,6 @@ export function patchFacade(mat, { win, info }) {
 
 // ------------------------------------------------------------------ small tiling normal maps
 /** Corrugated sheet: one rib per repeat, along x (vertical ribs) or y (roller shutters). */
-export function ribNormal(alongY = false, steep = 0.75) {
-  const N = 32;
-  const [c, g] = alongY ? makeCanvas(4, N) : makeCanvas(N, 4);
-  for (let i = 0; i < N; i++) {
-    const t = i / N, s = t < 0.12 ? 0 : t < 0.3 ? steep : t < 0.62 ? 0 : t < 0.8 ? -steep : 0;
-    const l = Math.hypot(s, 1);
-    const a = Math.round((s / l) * 127 + 128), z = Math.round((1 / l) * 127 + 128);
-    g.fillStyle = alongY ? `rgb(128,${a},${z})` : `rgb(${a},128,${z})`;
-    if (alongY) g.fillRect(0, i, 4, 1); else g.fillRect(i, 0, 1, 4);
-  }
-  const t = canvasTexture(c, false);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
-}
-
-/** One floor tile with sunken joints. */
-export function tileNormal() {
-  const S = 128, e = 3;
-  const [c, g] = makeCanvas(S, S);
-  g.fillStyle = 'rgb(128,128,255)'; g.fillRect(0, 0, S, S);
-  g.fillStyle = 'rgb(60,128,215)'; g.fillRect(0, 0, e, S);
-  g.fillStyle = 'rgb(196,128,215)'; g.fillRect(S - e, 0, e, S);
-  g.fillStyle = 'rgb(128,196,215)'; g.fillRect(0, 0, S, e);
-  g.fillStyle = 'rgb(128,60,215)'; g.fillRect(0, S - e, S, e);
-  const t = canvasTexture(c, false);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
-}
-
 // ------------------------------------------------------------------ guns
 /** Edge wear, scratches and grain. Boxes carry a "wear" attribute: their rounded edges are where paint rubs off. */
 export const WEAR_VERTEX = ['attribute float wear;\nvarying vec3 vOP, vON;\nvarying float vWear;\n', '#include <begin_vertex>\nvOP = position; vON = normal; vWear = wear;'];

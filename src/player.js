@@ -131,7 +131,7 @@ export class Player {
       this.slideT = 0.001;
       this.slideDir = new THREE.Vector3(this.vel.x / hs, 0, this.vel.z / hs);
       this.slideSpeed = Math.max(hs * 1.35, 10.5);
-      if (g.audio.ok) { g.audio.slide(g.audio.ctx.currentTime, 0.7, 500, 180, 0.5); g.audio.thud(g.audio.ctx.currentTime, 0.2, 90); }
+      g.audio.skid();
       this.addShake(0.12);
     }
     const wantSprint = input.act('sprint') && fwdIn > 0 && !this.crouch && !(ads > 0.3) && this.noSprintT <= 0;
@@ -209,7 +209,12 @@ export class Player {
     this.eye = damp(this.eye, this.slideT ? SLIDE_EYE : this.crouch ? CROUCH_EYE : EYE, this.slideT ? 16 : 12, dt);
     this.slideK = damp(this.slideK || 0, this.slideT ? 1 : 0, 10, dt);
     this.sprintK = damp(this.sprintK || 0, this.sprinting && hs > 4 ? 1 : 0, 6, dt);
-    if (this.onGround && hs > 0.5) this.bobPhase += dt * hs * 1.35;
+    if (this.onGround && hs > 0.5) {
+      // a foot lands each time the view bob reaches its lowest point
+      const step = Math.floor(this.bobPhase / Math.PI);
+      this.bobPhase += dt * hs * 1.35;
+      if (Math.floor(this.bobPhase / Math.PI) !== step && !this.slideT && hs > 1) g.audio.step(this.crouch ? 0.35 : this.sprinting ? 1 : 0.7);
+    }
     this.bobAmt = damp(this.bobAmt, this.onGround ? Math.min(1, hs / 5) : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 8, dt);
     const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.045 * this.bobAmt * (1 - ads * 0.8) * (this.sprinting ? 1.6 : 1);

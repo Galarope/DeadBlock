@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { patchWorn, patchArm } from '../gfx/materials.js';
 import { makeCanvas, canvasTexture } from '../util.js';
@@ -796,6 +797,38 @@ function addFlash(g, i) {
 }
 
 /** Build a complete gun group for a weapon id and loadout. */
+/** Everything the animations hold on to: found in the info object, its arrays and small records. */
+function heldParts(v, out = new Set(), depth = 0) {
+  if (!v || typeof v !== 'object' || depth > 3) return out;
+  if (v.isObject3D) out.add(v);
+  else if (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype) for (const x of Object.values(v)) heldParts(x, out, depth + 1);
+  return out;
+}
+
+/** Fuse the small pieces that never move on their own: one mesh per material in each group. */
+function mergeParts(g, info) {
+  const held = heldParts(info), groups = [];
+  g.traverse((o) => groups.push(o));
+  for (const parent of groups) {
+    const sets = new Map();
+    for (const m of parent.children) {
+      if (!m.isMesh || !m.visible || m.children.length || held.has(m) || Array.isArray(m.material) || m.material.transparent) continue;
+      m.updateMatrix();
+      if (m.matrix.determinant() <= 0) continue; // mirrored: its faces would turn inside out
+      const key = m.material.uuid + Object.keys(m.geometry.attributes).sort();
+      if (!sets.has(key)) sets.set(key, []);
+      sets.get(key).push(m);
+    }
+    for (const list of sets.values()) {
+      if (list.length < 2) continue;
+      const geo = mergeGeometries(list.map((m) => { const c = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone(); c.clearGroups(); return c.applyMatrix4(m.matrix); }));
+      if (!geo) continue;
+      list.forEach((m) => m.removeFromParent());
+      parent.add(new THREE.Mesh(geo, list[0].material));
+    }
+  }
+}
+
 export function buildGun(id, loadout, { arms = true, eyeBase = 0.25 } = {}) {
   const g = new THREE.Group();
   const i = BUILDERS[id](g);
@@ -807,6 +840,7 @@ export function buildGun(id, loadout, { arms = true, eyeBase = 0.25 } = {}) {
   applySkin(g, loadout.skin, M);
   if (arms) addArms(g, i);
   else if (i.bowArms) i.bowArms.forEach((m) => (m.visible = false));
+  if (!i.setDraw) mergeParts(g, i); // (the bow bends: its pieces stay separate)
   addFlash(g, i);
   if (i.mag) i.magHome = i.mag.position.clone();
   if (i.pump) i.pumpHome = i.pump.position.clone();

@@ -1,29 +1,29 @@
 import * as THREE from 'three';
 import { makeCanvas, canvasTexture, rand, pick } from '../util.js';
-import { patchGround, patchGrime, pbr, ribNormal, tiled } from '../gfx/materials.js';
+import { patchGround, patchGrime, pbr, tiled } from '../gfx/materials.js';
 
 // "Harbor 9": a rain-soaked container port. Quay and freighter to the north, a gantry crane,
 // two container yards, warehouses on the west/south edges and fenced truck gates to the east.
 
 const BRANDS = ['NORDLINE', 'KAITO', 'ATLAS', 'MERIDIAN', 'HALCYON', 'TRANSOCEAN'];
 
-function containerTexture(base, brand) {
+/** Lay the corrugated steel photo over a flat colour: `tile` pixels per repeat. */
+function steel(g, img, base, W, H, tile) {
+  g.fillStyle = base;
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'overlay';
+  for (let x = 0; x < W - 0.5; x += tile) g.drawImage(img, x, 0, tile, H);
+  g.globalCompositeOperation = 'source-over';
+}
+
+/** Repeats of the corrugated sheet along a container side and across 16 m of warehouse wall. */
+const RIBS_CONTAINER = 2.5, RIBS_WALL = 4;
+
+function containerTexture(img, base, brand) {
   const W = 256, H = 128;
   const [c, g] = makeCanvas(W * 4, H * 4);
   g.scale(4, 4);
-  g.fillStyle = base;
-  g.fillRect(0, 0, W, H);
-  // corrugation
-  for (let x = 0; x < W; x += 8) {
-    g.fillStyle = 'rgba(0,0,0,0.12)';
-    g.fillRect(x + 5, 0, 2, H);
-  }
-  // rust and grime
-  for (let i = 0; i < 90; i++) {
-    g.fillStyle = `rgba(${Math.random() < 0.6 ? '90,45,20' : '20,15,10'},${rand(0.08, 0.3)})`;
-    const x = rand(0, W), y = rand(0, H);
-    g.fillRect(x, y, rand(2, 14), rand(2, 30));
-  }
+  steel(g, img, base, W, H, W / RIBS_CONTAINER);
   const grd = g.createLinearGradient(0, 0, 0, H);
   grd.addColorStop(0, 'rgba(0,0,0,0)');
   grd.addColorStop(1, 'rgba(0,0,0,0.35)');
@@ -43,25 +43,12 @@ function containerTexture(base, brand) {
   return canvasTexture(c);
 }
 
-function corrugatedFacade(base, variant) {
+function corrugatedFacade(img, door, base, variant) {
   const S = 512;
   const [c, g] = makeCanvas(S * 2, S * 2);
   const [ec, eg] = makeCanvas(S, S);
   g.scale(2, 2);
-  g.fillStyle = base;
-  g.fillRect(0, 0, S, S);
-  for (let x = 0; x < S; x += 10) {
-    g.fillStyle = 'rgba(0,0,0,0.12)';
-    g.fillRect(x + 6, 0, 3, S);
-  }
-  for (let i = 0; i < 40; i++) {
-    const x = rand(0, S), w = rand(4, 24);
-    const grd = g.createLinearGradient(0, 0, 0, S);
-    grd.addColorStop(0, `rgba(80,40,15,${rand(0.05, 0.25)})`);
-    grd.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = grd;
-    g.fillRect(x, 0, w, S);
-  }
+  steel(g, img, base, S, S, S / RIBS_WALL);
   eg.fillStyle = '#000';
   eg.fillRect(0, 0, S, S);
   // high window strip
@@ -76,43 +63,13 @@ function corrugatedFacade(base, variant) {
   // roller door
   if (variant !== 2) {
     const dx = variant ? 280 : 60, dw = 170, dy = 300;
-    g.fillStyle = '#5a5e62';
-    g.fillRect(dx, dy, dw, S - dy);
-    for (let y = dy; y < S; y += 9) { g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(dx, y, dw, 3); }
+    g.drawImage(door, dx, dy, dw, S - dy);
     g.fillStyle = '#c8a020';
     for (let k = 0; k < 8; k++) { g.save(); g.translate(dx + k * 22, dy - 10); g.rotate(-0.6); g.fillRect(0, 0, 10, 26); g.restore(); }
     g.fillStyle = 'rgba(0,0,0,0.5)';
     g.fillRect(dx - 6, dy - 16, dw + 12, 6);
   }
   return { map: canvasTexture(c), emissiveMap: canvasTexture(ec) };
-}
-
-/** Animated-free water normal map: layered sine ripples baked into a tiling texture. */
-function waterNormal() {
-  const S = 256;
-  const h = new Float32Array(S * S);
-  const waves = Array.from({ length: 7 }, () => [rand(1, 6) | 0, rand(1, 6) | 0, rand(0, 6.28), rand(0.3, 1)]);
-  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    let v = 0;
-    for (const [a, b, p, amp] of waves) v += Math.sin(((x * a + y * b) / S) * Math.PI * 2 + p) * amp;
-    h[y * S + x] = v;
-  }
-  const [c, g] = makeCanvas(S, S);
-  const img = g.createImageData(S, S);
-  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    const dx = h[y * S + ((x + 1) % S)] - h[y * S + ((x - 1 + S) % S)];
-    const dy = h[((y + 1) % S) * S + x] - h[((y - 1 + S) % S) * S + x];
-    const n = new THREE.Vector3(-dx * 0.6, -dy * 0.6, 1).normalize();
-    const i = (y * S + x) * 4;
-    img.data[i] = (n.x * 0.5 + 0.5) * 255;
-    img.data[i + 1] = (n.y * 0.5 + 0.5) * 255;
-    img.data[i + 2] = (n.z * 0.5 + 0.5) * 255;
-    img.data[i + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-  const t = canvasTexture(c, false);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
 }
 
 export function buildDocks(w) {
@@ -128,17 +85,16 @@ export function buildDocks(w) {
   m.dark = new THREE.MeshStandardMaterial({ color: 0x1a1c20, metalness: 0.6, roughness: 0.5 });
   m.redLight = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 0.2, 0.1), toneMapped: false });
   m.sodium = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.55, 0.2).multiplyScalar(3.2), toneMapped: false });
-  m.water = new THREE.MeshStandardMaterial({ color: 0x061014, roughness: 0.08, metalness: 0.6, normalMap: waterNormal(), normalScale: new THREE.Vector2(0.35, 0.35) });
-  m.water.normalMap.repeat.set(30, 30);
+  m.water = new THREE.MeshStandardMaterial({ color: 0x061014, roughness: 0.08, metalness: 0.6, normalMap: tiled(w.assets.tex.water, 30), normalScale: new THREE.Vector2(0.35, 0.35) });
   m.water.userData.noShadow = true;
-  const ribs = ribNormal();
+  const iron = P.corrugated, img = iron.map.image;
   m.containers = [
     ['#7a2a1e', 0], ['#1f4a6e', 1], ['#2e5a34', 2], ['#b0601c', 3], ['#5a5e64', 4], ['#8a7a2a', 5], ['#6a2440', 0], ['#2a6a6a', 1],
-  ].map(([col, b]) => new THREE.MeshStandardMaterial({ map: containerTexture(col, BRANDS[b]), roughness: 0.42, metalness: 0.3, normalMap: tiled(ribs, 32, 1) }));
+  ].map(([col, b]) => new THREE.MeshStandardMaterial({ map: containerTexture(img, col, BRANDS[b]), roughness: 0.5, metalness: 0.3, normalMap: tiled(iron.nor, RIBS_CONTAINER, 1), normalScale: new THREE.Vector2(0.45, 0.45) }));
   for (const [col, v] of [['#4a5a62', 0], ['#6a5444', 1], ['#3e4a42', 2]]) {
-    const f = corrugatedFacade(col, v);
+    const f = corrugatedFacade(img, P.shutter.map.image, col, v);
     for (const tx of [f.map, f.emissiveMap]) tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
-    w.facades.push(new THREE.MeshStandardMaterial({ map: f.map, emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.0, roughness: 0.5, metalness: 0.3, normalMap: tiled(ribs, 51.2, 1) }));
+    w.facades.push(new THREE.MeshStandardMaterial({ map: f.map, emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.0, roughness: 0.5, metalness: 0.3, normalMap: tiled(iron.nor, RIBS_WALL) }));
   }
   const WH = [3, 4, 5]; // facade indices for warehouses
   w.lampHeads = [];
@@ -171,9 +127,7 @@ export function buildDocks(w) {
   }
   // tyre fenders on the quay face
   for (let x = -54; x <= 54; x += 12) {
-    const g = new THREE.TorusGeometry(0.45, 0.2, 8, 16);
-    g.translate(x, -0.5, -47.3);
-    w.addStatic(g, m.rubber);
+    w.prop('tyre', x, -1.15, -47.3, 0, { size: [1.3, 1.3, 0.42] });
   }
   // painted lane lines and hatched zones
   for (let z = -40; z < 58; z += 6) plane(-0.08, 0.08, z, z + 3, 0.012, m.lineYellow, 1);
@@ -408,24 +362,30 @@ export function buildDocks(w) {
 
   // ---------------------------------------------------------------- vehicles & props
   // container trucks waiting at the south-east bays
+  for (const { mat } of w.assets.props.truckCab.parts) {
+    if (mat.name !== 'base' || mat.userData.worn) continue;
+    mat.color.set(0x5c6a70);
+    mat.roughness = 0.5;
+    mat.metalness = 0.3;
+    mat.userData.worn = !!patchGrime(mat, { rust: 0.35 });
+  }
   const truck = (x, z, ry) => {
     const c = Math.cos(ry), s = Math.sin(ry);
     const at = (dx, dz) => [x + dx * c + dz * s, z - dx * s + dz * c];
     const [cx, cz] = at(0, 0);
     w.sbox(12.6, 0.4, 2.3, m.dark, cx, 1.15, cz, ry);
-    for (const dx of [-4.5, -3.4, 4.2, 5.3]) for (const dz of [-1, 1]) {
+    for (const dx of [-4.5, -3.4, 4.2, 5.3, 8.5]) for (const dz of [-1, 1]) {
       const [wx, wz] = at(dx, dz);
-      const g = new THREE.CylinderGeometry(0.5, 0.5, 0.35, 12);
-      g.rotateX(Math.PI / 2);
-      g.rotateY(ry);
-      g.translate(wx, 0.5, wz);
-      w.addStatic(g, m.rubber);
+      w.prop('tyre', wx, 0, wz, ry, { size: [1.0, 1.0, 0.4] });
+      const hub = new THREE.CylinderGeometry(0.24, 0.24, 0.3, 10);
+      hub.rotateX(Math.PI / 2);
+      hub.rotateY(ry);
+      hub.translate(wx, 0.5, wz);
+      w.addStatic(hub, m.metal);
     }
     container(cx, 1.35, cz, ry, pick(m.containers));
-    const [hx, hz] = at(7.6, 0);
-    w.sbox(2.6, 2.9, 2.5, pick([m.dumpster, m.awning[1], m.awning[0]]), hx, 1.9, hz, ry);
-    const [gx, gz] = at(8.95, 0);
-    w.sbox(0.08, 1.1, 2.1, m.glass, gx, 2.6, gz, ry);
+    const [hx, hz] = at(7.3, 0);
+    w.prop('truckCab', hx, 0.05, hz, ry + Math.PI / 2, { size: [2.5, 3.5, 4.2] });
     const [mx, mz] = at(1.3, 0);
     const hx2 = Math.abs(c) * 7.6 + Math.abs(s) * 1.3, hz2 = Math.abs(s) * 7.6 + Math.abs(c) * 1.3;
     w.addCollider(mx - hx2, mx + hx2, mz - hz2, mz + hz2, 0, 4, { nav: true, metal: true });
@@ -434,11 +394,9 @@ export function buildDocks(w) {
   truck(36, 44, Math.PI);
   // forklift
   const forklift = (x, z, ry) => {
-    w.sbox(1.3, 1.2, 2.2, m.yellowPaint, x, 0.8, z, ry, true);
-    w.sbox(1.2, 0.08, 1.0, m.metal, x + Math.sin(ry) * 1.6, 2.2, z + Math.cos(ry) * 1.6, ry);
-    w.sbox(0.15, 3.2, 0.15, m.dark, x + Math.sin(ry) * 1.2 + Math.cos(ry) * 0.5, 1.6, z + Math.cos(ry) * 1.2 - Math.sin(ry) * 0.5, ry);
-    w.sbox(0.15, 3.2, 0.15, m.dark, x + Math.sin(ry) * 1.2 - Math.cos(ry) * 0.5, 1.6, z + Math.cos(ry) * 1.2 + Math.sin(ry) * 0.5, ry);
-    w.sbox(1.3, 0.08, 1.4, m.metal, x - Math.sin(ry) * 0.2, 2.3, z - Math.cos(ry) * 0.2, ry);
+    const fx = x + Math.sin(ry) * 0.6, fz = z + Math.cos(ry) * 0.6; // the forks stick out in front
+    w.prop('forklift', fx, 0, fz, ry, { size: [1.3, 2.35, 3.4] });
+    w.boxCollider(1.3, 1.2, 2.2, x, 0.8, z, ry);
   };
   forklift(-4, 18, 0.4);
   forklift(24, -8, -1.3);
@@ -451,7 +409,7 @@ export function buildDocks(w) {
   for (let i = 0; i < 14; i++) {
     const x = rand(-50, 50), z = rand(-38, 54);
     if (Math.abs(x) < 6) continue;
-    w.sbox(1.2, 0.14, 1.0, m.crate, x, 0.07, z, rand(0, 3));
+    w.prop('pallet', x, 0, z, rand(0, 3) + Math.PI / 2, { size: [1.0, 0.14, 1.2] });
   }
   // concrete barriers as cover around the central road
   w.barrier(-3.5, 4, Math.PI / 2 + 0.2);
@@ -465,10 +423,7 @@ export function buildDocks(w) {
   // burning oil drums
   for (const [x, z] of [[-30, -4], [18, 36], [-6, 52]]) {
     w.addFire(x, 0.9, z, 0.7, false);
-    const g = new THREE.CylinderGeometry(0.32, 0.32, 0.9, 12, 1, true);
-    g.translate(x, 0.45, z);
-    w.addStatic(g, m.metal);
-    w.addCollider(x - 0.35, x + 0.35, z - 0.35, z + 0.35, 0, 0.9, {});
+    w.drum(x, z);
   }
 
   // ---------------------------------------------------------------- neon / signage

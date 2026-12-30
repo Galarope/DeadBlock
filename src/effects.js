@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeCanvas, canvasTexture, radialTexture, rand, clamp } from './util.js';
+import { radialTexture, rand, clamp } from './util.js';
 
 const VERT = /* glsl */ `
 uniform float uScale;
@@ -230,52 +230,6 @@ class DecalPool {
   }
 }
 
-function bloodSplatTexture() {
-  const [c, g] = makeCanvas(128, 128);
-  g.fillStyle = 'rgba(255,255,255,0.95)';
-  for (let i = 0; i < 18; i++) {
-    const r = rand(6, 22) * (i === 0 ? 2 : 1);
-    const a = Math.random() * Math.PI * 2;
-    const d = i === 0 ? 0 : rand(8, 40);
-    g.beginPath();
-    g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, r * (i === 0 ? 1 : 0.6), 0, Math.PI * 2);
-    g.fill();
-  }
-  for (let i = 0; i < 26; i++) {
-    const a = Math.random() * Math.PI * 2, d = rand(30, 60);
-    g.beginPath();
-    g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, rand(1, 4), 0, Math.PI * 2);
-    g.fill();
-  }
-  return canvasTexture(c);
-}
-
-function bulletHoleTexture() {
-  const [c, g] = makeCanvas(64, 64);
-  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grd.addColorStop(0, 'rgba(0,0,0,1)');
-  grd.addColorStop(0.22, 'rgba(10,10,10,1)');
-  grd.addColorStop(0.32, 'rgba(60,55,50,0.8)');
-  grd.addColorStop(0.6, 'rgba(20,20,20,0.35)');
-  grd.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 64, 64);
-  return canvasTexture(c);
-}
-
-function smokeTexture() {
-  const [c, g] = makeCanvas(128, 128);
-  for (let i = 0; i < 14; i++) {
-    const x = 64 + rand(-22, 22), y = 64 + rand(-22, 22), r = rand(18, 40);
-    const grd = g.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, 'rgba(255,255,255,0.35)');
-    grd.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grd;
-    g.fillRect(0, 0, 128, 128);
-  }
-  return canvasTexture(c);
-}
-
 export class Effects {
   constructor(scene, assets) {
     /** Floor height under a point (multi-storey maps override this). */
@@ -286,12 +240,12 @@ export class Effects {
     this.glowTex = glow;
     this.add = new ParticleSystem(scene, glow, 2500, true);
     this.spark = new ParticleSystem(scene, assets.tex.spark, 1200, true);
-    this.smoke = new ParticleSystem(scene, smokeTexture(), 1500, false);
+    this.smoke = new ParticleSystem(scene, assets.tex.smoke, 1500, false);
     this.goo = new ParticleSystem(scene, radialTexture(32, [[0, 1], [0.6, 0.9], [1, 0]]), 2000, false);
     this.systems = [this.add, this.spark, this.smoke, this.goo];
 
-    this.bloodDecals = new DecalPool(scene, bloodSplatTexture(), 90, 45);
-    this.holes = new DecalPool(scene, bulletHoleTexture(), 160, 30);
+    this.bloodDecals = new DecalPool(scene, assets.tex.blood, 90, 45);
+    this.holes = new DecalPool(scene, assets.tex.hole, 160, 30);
 
     // tracers
     this.tracers = [];

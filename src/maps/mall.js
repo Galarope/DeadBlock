@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { makeCanvas, canvasTexture, rand, pick } from '../util.js';
-import { patchGround, ribNormal, tileNormal, tiled } from '../gfx/materials.js';
+import { rand, pick } from '../util.js';
+import { patchGround, pbr, cosmetic } from '../gfx/materials.js';
 
 // "Northgate Mall": two floors of shops around a skylit atrium. Two broken escalators and a bridge
 // link the floors; food court and entrances to the north/south on the ground floor, a cinema and an
@@ -20,79 +20,6 @@ const NAMES = [
   ['DENIM CO', 0x6a9aff], ['SWEET TOOTH', 0xff70a0], ['OPTIKA', 0x80ffe0], ['PET PALS', 0xffc040], ['BEAUTY BAR', 0xff60d0], ['GAMEHUT', 0x70ff40],
   ['TIMEPIECE', 0xffd8a0], ['TRAVELLER', 0x60c0ff], ['KICKS', 0xff5a3a], ['ARTISAN', 0xe0c080], ['PHONE LAB', 0x40ffd0], ['MOOD', 0xc080ff],
 ];
-
-function tileTexture() {
-  const S = 512, n = 4, t = S / n;
-  const [c, g] = makeCanvas(S * 2, S * 2);
-  g.scale(2, 2);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const v = (i + j) % 2 ? 196 : 168;
-    g.fillStyle = `rgb(${v},${v - 6},${v - 14})`;
-    g.fillRect(i * t, j * t, t, t);
-    // marble veins
-    g.strokeStyle = 'rgba(90,80,70,0.18)';
-    g.lineWidth = 1.5;
-    g.beginPath();
-    let x = i * t + rand(0, t), y = j * t;
-    g.moveTo(x, y);
-    for (let k = 0; k < 6; k++) { x += rand(-14, 14); y += t / 6; g.lineTo(x, y); }
-    g.stroke();
-  }
-  g.fillStyle = 'rgba(40,36,32,0.9)';
-  for (let k = 0; k <= n; k++) { g.fillRect(k * t - 1.5, 0, 3, S); g.fillRect(0, k * t - 1.5, S, 3); }
-  // scuffs, dirt and dried blood
-  for (let i = 0; i < 70; i++) {
-    g.fillStyle = Math.random() < 0.15 ? `rgba(70,8,6,${rand(0.15, 0.4)})` : `rgba(30,26,22,${rand(0.05, 0.16)})`;
-    g.beginPath();
-    g.ellipse(rand(0, S), rand(0, S), rand(3, 26), rand(2, 12), rand(0, 3), 0, 7);
-    g.fill();
-  }
-  const tex = canvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function panelTexture(base, seam) {
-  const S = 256;
-  const [c, g] = makeCanvas(S, S);
-  g.fillStyle = base;
-  g.fillRect(0, 0, S, S);
-  g.fillStyle = seam;
-  g.fillRect(0, 0, S, 3);
-  g.fillRect(0, 0, 3, S);
-  for (let i = 0; i < 40; i++) {
-    g.fillStyle = `rgba(20,18,16,${rand(0.03, 0.12)})`;
-    g.fillRect(rand(0, S), rand(0, S), rand(2, 10), rand(10, 80));
-  }
-  const grd = g.createLinearGradient(0, 0, 0, S);
-  grd.addColorStop(0, 'rgba(0,0,0,0)');
-  grd.addColorStop(1, 'rgba(0,0,0,0.25)');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, S, S);
-  const tex = canvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function shutterTexture() {
-  const W = 128, H = 256;
-  const [c, g] = makeCanvas(W, H);
-  g.fillStyle = '#6a6e72';
-  g.fillRect(0, 0, W, H);
-  for (let y = 0; y < H; y += 8) {
-    g.fillStyle = 'rgba(255,255,255,0.12)';
-    g.fillRect(0, y, W, 2);
-    g.fillStyle = 'rgba(0,0,0,0.3)';
-    g.fillRect(0, y + 5, W, 3);
-  }
-  for (let i = 0; i < 25; i++) {
-    g.fillStyle = `rgba(${pick(['120,40,20', '20,20,20', '160,20,20'])},${rand(0.08, 0.3)})`;
-    g.fillRect(rand(0, W), rand(0, H), rand(4, 30), rand(4, 40));
-  }
-  const tex = canvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
 
 /** UV-scaled box (merged static geometry), optionally solid. y0 = bottom. */
 function box(w, sx, sy, sz, mat, x, y0, z, col = {}, tile = 0) {
@@ -122,27 +49,22 @@ function plane(w, sx, sz, mat, x, y, z, tile, down = false) {
 }
 
 export function buildMall(w) {
-  const T = w.assets.tex, m = w.mat, C = w.assets.pbr.concrete;
-  const plaster = { normalMap: C.nor, normalScale: new THREE.Vector2(0.45, 0.45) };
-  const tileTex = tileTexture();
+  const m = w.mat, P = w.assets.pbr;
   const M = (o) => new THREE.MeshStandardMaterial(o);
   Object.assign(m, {
-    tile: patchGround(M({ map: tileTex, roughness: 0.3, color: 0xb0aca4, normalMap: tiled(tileNormal(), 4) }), { macro: 0.45 }),
-    mallWall: M({ map: panelTexture('#a8a294', 'rgba(60,56,50,0.6)'), roughness: 0.85, ...plaster }),
-    shopWall: M({ map: panelTexture('#6e6a64', 'rgba(30,28,26,0.6)'), roughness: 0.9, ...plaster }),
-    ceiling: M({ map: panelTexture('#77777e', 'rgba(25,25,30,0.8)'), roughness: 0.95, ...plaster, emissive: 0x0c0c10 }),
-    shutter: M({ map: shutterTexture(), metalness: 0.5, roughness: 0.42, normalMap: tiled(ribNormal(true), 1, 32) }),
+    tile: patchGround(M(pbr(P.tiles, { color: 0xc4c6cc, roughness: 0.85 })), { macro: 0.45 }),
+    mallWall: M(pbr(P.plaster, { color: 0xd2ccbc })),
+    shopWall: M(pbr(P.wornPlaster, { color: 0xa8a29a })),
+    ceiling: M(pbr(P.ceiling, { color: 0x9a9ca6, emissive: 0x0c0c10 })),
+    shutter: M(pbr(P.shutter, { color: 0xb4b8bc, metalness: 0.45, normal: 1.4 })),
     pillar: w.concreteMat(0xd8d2c6),
     trim: w.metalMat(0x1a1b1e, { metalness: 0.6 }),
     steel: w.metalMat(0x8a8e94, { metalness: 0.85, roughness: 0.75 }),
     stepMat: w.metalMat(0x45484e, { metalness: 0.7 }),
     railGlass: M({ color: 0x9ab8c8, metalness: 0.2, roughness: 0.05, transparent: true, opacity: 0.22, depthWrite: false }),
     skyGlass: M({ color: 0x8aa0c0, metalness: 0.3, roughness: 0.1, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
-    wood: M({ map: T.wood, roughness: 0.7, color: 0x9a7a5a }),
     counter: M({ color: 0x2a2c30, roughness: 0.5, metalness: 0.3 }),
-    shelf: M({ color: 0x5a5e64, roughness: 0.6, metalness: 0.4 }),
-    goods: [0x8a2a24, 0x2a5a8a, 0xb89a3a, 0x3a7a4a, 0x7a3a8a, 0xc8c0b0].map((c) => M({ color: c, roughness: 0.8 })),
-    plant: M({ color: 0x2a4a22, roughness: 0.9 }),
+    clothes: [0x8a2a24, 0x2a5a8a, 0xb89a3a, 0x3a7a4a, 0x7a3a8a, 0xc8c0b0].map((c) => M({ color: c, roughness: 0.8 })),
     water: M({ color: 0x0a1418, roughness: 0.05, metalness: 0.4 }),
     screen: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 0.9, 1.6), toneMapped: false }),
     screen2: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.3, 1.2), toneMapped: false }),
@@ -292,16 +214,9 @@ export function buildMall(w) {
 
   // ---------------------------------------------------------------- atrium (ground floor)
   {
-    const g = new THREE.CylinderGeometry(3.4, 3.6, 0.6, 28);
-    g.translate(0, 0.3, 16);
-    w.addStatic(g, m.pillar);
-    const wg = new THREE.CircleGeometry(3.1, 28).rotateX(-Math.PI / 2);
-    wg.translate(0, 0.55, 16);
-    w.addStatic(wg, m.water);
+    const stone = (name) => (name === 'lambert4SG' ? m.water : m.pillar);
+    w.prop('fountain', 0, 0, 16, 0, { size: [7.2, 2.6, 7.2], mats: stone });
     w.addCollider(-3.2, 3.2, 12.8, 19.2, 0, 0.6, { nav: true });
-    const c = new THREE.CylinderGeometry(0.3, 0.5, 2.2, 10);
-    c.translate(0, 1.1, 16);
-    w.addStatic(c, m.pillar);
     w.addCollider(-0.5, 0.5, 15.5, 16.5, 0, 2.2, { nav: true, noVault: true });
   }
   for (const [x, z] of [[-5, -12], [5, -20], [-4, 24], [4, 8], [-6, -24]]) planter(w, x, z, 0);
@@ -312,7 +227,10 @@ export function buildMall(w) {
   // a car crashed through the south doors
   w.car(1.5, -47, 0.35, true);
   w.startLayout('mall:crash');
-  for (const [x, z] of [[-3, -49], [4, -50], [-1.5, -44]]) box(w, rand(0.4, 1), rand(0.2, 0.5), rand(0.4, 1), m.rubble, x, 0, z, false);
+  for (const [x, z] of [[-3, -49], [4, -50], [-1.5, -44]]) {
+    const size = [rand(0.4, 1), rand(0.2, 0.5), rand(0.4, 1)];
+    w.prop('rock', x, 0, z, x, { size, mats: () => m.rubble });
+  }
 
   // ---------------------------------------------------------------- food court (north, ground floor)
   for (let i = 0; i < 9; i++) {
@@ -332,8 +250,8 @@ export function buildMall(w) {
   // ---------------------------------------------------------------- department store (south, ground floor)
   for (let r = 0; r < 3; r++) for (const s of [-1, 1]) {
     const x = s * (6 + r * 5), z = -40;
-    box(w, 0.8, 1.9, 6, m.shelf, x, 0, z, { nav: true });
-    for (let k = 0; k < 3; k++) box(w, 0.9, 0.3, 5.6, pick(m.goods), x, 0.35 + k * 0.55, z, false);
+    w.addCollider(x - 0.4, x + 0.4, z - 3, z + 3, 0, 1.9, { nav: true });
+    shelving(w, x, 0, z, Math.PI / 2, 6, 1.9, 0.8);
   }
   w.neon('VANTAGE', 0xffffff, 0, 3.6, -ATR_Z - 0.2, 0, 6);
   w.barrel(-9, -33, 0);
@@ -351,8 +269,11 @@ export function buildMall(w) {
   }
   for (let i = 0; i < 10; i++) {
     const x = -20 + (i % 5) * 10 + rand(-1, 1), z = i < 5 ? -36 : -46;
-    box(w, 1.0, 1.9, 0.9, m.counter, x, F1, z, { nav: true });
-    box(w, 0.8, 0.6, 0.05, i % 2 ? m.screen : m.screen2, x, F1 + 1.1, z + (i < 5 ? 0.46 : -0.46), false);
+    w.addCollider(x - 0.5, x + 0.5, z - 0.45, z + 0.45, F1, F1 + 1.9, { nav: true });
+    const turn = i < 5 ? 0 : Math.PI; // the two rows face each other
+    const screens = (name) => (name === 'VideoGame' || name === 'screen' ? (i % 2 ? m.screen : m.screen2) : null);
+    if (i % 3) w.prop('arcade', x, F1, z, turn - Math.PI / 2, { size: [0.95, 1.95, 0.95], mats: screens });
+    else w.prop('arcade2', x, F1, z, turn, { size: [0.95, 1.9, 0.95], mats: screens });
   }
   w.neon('PIXEL PALACE', 0xff40c0, 0, F1 + 3.6, -ZW + 0.4, 0, 8);
   for (const [x, z] of [[-18, 14], [18, -14], [-18, -20], [18, 24]]) planter(w, x, z, F1);
@@ -419,60 +340,76 @@ function shopInterior(w, s, za, zb, y0, top) {
   const kind = Math.floor(Math.random() * 4);
   const xIn = s * 33, zc = (za + zb) / 2;
   // back wall shelving
-  box(w, 0.6, 2.2, zb - za - 2, m.shelf, s * (XW - 0.4), y0, zc, { nav: true });
-  for (let k = 0; k < 3; k++) box(w, 0.5, 0.25, zb - za - 2.4, pick(m.goods), s * (XW - 0.45), y0 + 0.4 + k * 0.6, zc, false);
+  w.addCollider(s * (XW - 0.4) - 0.3, s * (XW - 0.4) + 0.3, za + 1, zb - 1, y0, y0 + 2.2, { nav: true });
+  shelving(w, s * (XW - 0.4), y0, zc, Math.PI / 2, zb - za - 2, 2.2, 0.6);
   if (kind === 0) {
     // shelving rows
     for (const dz of [-3.5, 3.5]) {
-      box(w, 7, 1.6, 0.8, m.shelf, xIn, y0, zc + dz, { nav: true });
-      box(w, 6.6, 0.3, 0.9, pick(m.goods), xIn, y0 + 0.6, zc + dz, false);
+      w.addCollider(xIn - 3.5, xIn + 3.5, zc + dz - 0.4, zc + dz + 0.4, y0, y0 + 1.6, { nav: true });
+      shelving(w, xIn, y0, zc + dz, 0, 7, 1.6, 0.8);
     }
   } else if (kind === 1) {
     // checkout counter + display tables
     box(w, 1.0, 1.05, 5, m.counter, s * 29, y0, zc + 3, { nav: true });
-    box(w, 1.0, 0.4, 0.5, m.screen, s * 29, y0 + 1.05, zc + 2, false);
-    box(w, 2.4, 0.8, 1.4, m.wood, xIn, y0, zc - 3, {});
+    w.prop('register', s * 29, y0 + 1.05, zc + 2, (-s * Math.PI) / 2, { height: 0.5 });
+    w.prop('table', xIn, y0, zc - 3, 0, { size: [2.4, 0.8, 1.4] });
+    w.addCollider(xIn - 1.2, xIn + 1.2, zc - 3.7, zc - 2.3, y0, y0 + 0.8, {});
   } else if (kind === 2) {
     // clothes racks (low, zombies vault them)
     for (const dz of [-4, 0, 4]) {
       box(w, 4, 0.06, 0.06, m.steel, xIn, y0 + 1.3, zc + dz, false);
-      box(w, 3.6, 0.9, 0.5, pick(m.goods), xIn, y0 + 0.4, zc + dz, false);
+      box(w, 3.6, 0.9, 0.5, pick(m.clothes), xIn, y0 + 0.4, zc + dz, false);
       w.addCollider(xIn - 2, xIn + 2, zc + dz - 0.3, zc + dz + 0.3, y0, y0 + 0.95, {});
     }
   } else {
     // ransacked: knocked-over shelves and boxes
-    const sh = new THREE.BoxGeometry(5, 0.6, 1.8);
-    sh.rotateY(rand(-0.5, 0.5));
-    sh.translate(xIn, y0 + 0.3, zc + rand(-2, 2));
-    w.addStatic(sh, m.shelf);
+    const tilt = rand(-0.5, 0.5), dz = rand(-2, 2);
+    // two shelf units lying on their backs
+    for (const d of [-1.25, 1.25]) w.prop('shelves', xIn + Math.cos(tilt) * d, y0 + 0.3, zc + dz - Math.sin(tilt) * d, tilt, { size: [2.4, 1.8, 0.6], rx: -Math.PI / 2 });
     w.addCollider(xIn - 2.5, xIn + 2.5, zc - 3, zc + 3, y0, y0 + 0.6, {});
-    for (let i = 0; i < 4; i++) box(w, rand(0.4, 0.8), rand(0.3, 0.6), rand(0.4, 0.8), w.mat.crate, xIn + rand(-3, 3), y0, zc + rand(-5, 5), false);
+    for (let i = 0; i < 4; i++) {
+      const size = [rand(0.4, 0.8), rand(0.3, 0.6), rand(0.4, 0.8)];
+      w.prop('box', xIn + rand(-3, 3), y0, zc + rand(-5, 5), i * 1.7, { size });
+    }
   }
   void top;
+}
+
+/** A run of shelf units along x (ry = 0) or z (ry = PI / 2), with boxes on the boards. */
+function shelving(w, x, y0, z, ry, len, h, depth) {
+  const n = Math.max(1, Math.round(len / 1.3)), each = len / n;
+  const ax = Math.cos(ry), az = -Math.sin(ry);
+  for (let i = 0; i < n; i++) {
+    const d = (i + 0.5) * each - len / 2, px = x + ax * d, pz = z + az * d;
+    w.prop('shelves', px, y0, pz, ry, { size: [each * 0.98, h, depth] });
+    cosmetic(() => {
+      for (let k = 0; k < 3; k++) {
+        if (Math.random() < 0.35) continue; // looted
+        const bw = rand(0.45, 0.85) * each, bh = rand(0.16, 0.3);
+        const o = rand(-0.5, 0.5) * (each - bw);
+        w.prop('box', px + ax * o, y0 + h * (0.1 + k * 0.245), pz + az * o, ry + rand(-0.08, 0.08), { size: [bw, bh, depth * 0.75] });
+      }
+    });
+  }
 }
 
 function planter(w, x, z, y0) {
   const m = w.mat;
   box(w, 2.2, 0.8, 2.2, m.pillar, x, y0, z, { nav: true });
-  const g = new THREE.IcosahedronGeometry(1.0, 1);
-  g.scale(1, 0.8, 1);
-  g.translate(x, y0 + 1.4, z);
-  w.addStatic(g, m.plant);
+  cosmetic(() => {
+    for (const [dx, dz] of [[-0.55, -0.5], [0.55, -0.35], [-0.1, 0.55]]) w.prop('plant', x + dx, y0 + 0.55, z + dz, rand(0, 6.28), { height: rand(1.1, 1.7) });
+  });
 }
 
 function bench(w, x, z, y0, ry) {
-  const m = w.mat;
   const along = Math.abs(Math.sin(ry)) > 0.5;
   const sx = along ? 0.6 : 2.4, sz = along ? 2.4 : 0.6;
-  box(w, sx, 0.08, sz, m.wood, x, y0 + 0.42, z, false);
-  box(w, sx * 0.9, 0.42, sz * 0.9, m.trim, x, y0, z, false);
+  for (const d of [-0.6, 0.6]) w.prop('bench', x + (along ? 0 : d), y0, z + (along ? d : 0), along ? Math.PI / 2 : 0, { size: [1.2, 0.85, 0.6] });
   w.addCollider(x - sx / 2, x + sx / 2, z - sz / 2, z + sz / 2, y0, y0 + 0.5, {});
 }
 
 function table(w, x, z, y0) {
-  const m = w.mat;
-  box(w, 1.3, 0.06, 1.3, m.wood, x, y0 + 0.72, z, false);
-  box(w, 0.12, 0.72, 0.12, m.steel, x, y0, z, false);
+  w.prop('table', x, y0, z, 0, { size: [1.3, 0.78, 1.3] });
   w.addCollider(x - 0.65, x + 0.65, z - 0.65, z + 0.65, y0, y0 + 0.78, {});
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (Math.random() < 0.7) box(w, 0.45, 0.45, 0.45, m.trim, x + dx * 0.95, y0, z + dz * 0.95, false);
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (Math.random() < 0.7) w.prop('chair', x + dx * 0.95, y0, z + dz * 0.95, Math.atan2(-dx, -dz), { height: 0.88 });
 }

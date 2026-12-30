@@ -28,6 +28,7 @@ import { initGunMaterials } from './weapons/gunModel.js';
 import { HUD } from './ui/hud.js';
 import { Shop } from './ui/shop.js';
 import { rand, clamp, pick, makeCanvas, canvasTexture, radialTexture } from './util.js';
+import { renderCredits } from './credits.js';
 import { WAVE_MODS, LIVE_EVENTS, noMods, rollMods, modsFrom } from './events.js';
 import { Objectives } from './objectives.js';
 import { loadRun, storeRun, clearRun } from './save.js';
@@ -60,10 +61,10 @@ class ViewmodelPass extends Pass {
 }
 
 const PICKUPS = {
-  ammo: { label: 'AMMO', color: '#ffc83a', icon: '▮▮▮' },
-  health: { label: 'MEDKIT', color: '#4dff6a', icon: '✚' },
-  rage: { label: 'DOUBLE DAMAGE', color: '#ff3a3a', icon: '2X' },
-  bottomless: { label: 'BOTTOMLESS MAG', color: '#3ac8ff', icon: '∞' },
+  ammo: { label: 'AMMO', color: '#ffc83a' },
+  health: { label: 'MEDKIT', color: '#4dff6a' },
+  rage: { label: 'DOUBLE DAMAGE', color: '#ff3a3a' },
+  bottomless: { label: 'BOTTOMLESS MAG', color: '#3ac8ff' },
 };
 
 /** Stands in for the keyboard and mouse while a co-op player sits in the pause menu. */
@@ -214,11 +215,13 @@ export class Game {
       g.strokeStyle = P.color;
       g.lineWidth = 10;
       g.strokeRect(6, 6, 116, 116);
-      g.fillStyle = P.color;
-      g.font = 'bold 54px Bahnschrift, Impact, sans-serif';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText(P.icon, 64, 68);
+      // icon from game-icons.net: white shape, tinted with the pickup's colour
+      const [ic, ig] = makeCanvas(92, 92);
+      ig.drawImage(this.assets.icons[k], 0, 0, 92, 92);
+      ig.globalCompositeOperation = 'source-in';
+      ig.fillStyle = P.color;
+      ig.fillRect(0, 0, 92, 92);
+      g.drawImage(ic, 18, 18);
       const tex = canvasTexture(c);
       this.pickupMats[k] = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: new THREE.Color(P.color), emissiveIntensity: 1.6, roughness: 0.5 });
     }
@@ -295,7 +298,7 @@ export class Game {
     } catch (e) {
       this.renderer.compile(this.scene, this.camera);
     }
-    this.render();
+    this.warmUp();
     this.zombies.clear();
   }
 
@@ -359,6 +362,7 @@ export class Game {
       else if (a === 'resetkeys') { this.stopRebind(); resetKeys(); this.renderBinds(); }
       else if (a === 'bind') this.startRebind(t.dataset.act, +t.dataset.slot);
       else if (a === 'records') { this.renderRecords(); this.openPanel('records'); }
+      else if (a === 'credits') { renderCredits($('credits-body')); this.openPanel('credits'); }
       else if (a === 'back') { this.stopRebind(); this.closePanel(); }
       else if (a === 'again') { if (this.coop.host) this.coop.restart(); else if (!this.coop.client) this.startGame(); }
       else if (a === 'menu') this.quitToMenu();
@@ -524,6 +528,7 @@ export class Game {
     $('panel-settings').classList.toggle('hidden', name !== 'settings');
     $('panel-controls').classList.toggle('hidden', name !== 'controls');
     $('panel-records').classList.toggle('hidden', name !== 'records');
+    $('panel-credits').classList.toggle('hidden', name !== 'credits');
     $('panels').classList.remove('hidden');
   }
 
@@ -578,7 +583,19 @@ export class Game {
     this.syncLights();
     this.captureEnvironment();
     this.renderer.compile(this.scene, this.camera);
+    this.warmUp();
     this.objectives.prepare();
+  }
+
+  /**
+   * Draw the whole level once, including what is behind the camera, while the loading or map screen
+   * hides it: textures and buffers reach the graphics card now instead of stalling the first look around.
+   */
+  warmUp() {
+    const off = [];
+    this.world.group.traverse((o) => { if (o.isMesh && o.frustumCulled) { o.frustumCulled = false; off.push(o); } });
+    this.render();
+    for (const o of off) o.frustumCulled = true;
   }
 
   /** Pick up the saved run where it was: in the break before the next wave. */
@@ -1816,8 +1833,12 @@ export class Game {
     gu.uRedMood.value = this.mods && this.mods.red && this.state === 'play' ? 0.35 : 0;
     gu.uGrain.value = settings.quality === 'low' ? 0 : 0.045;
     this.syncLights();
+    // the mirror and the main view share one update of the (large) scene graph
+    this.scene.updateMatrixWorld();
+    this.scene.matrixWorldAutoUpdate = false;
     this.mirror.render(this.renderer, this.scene, this.camera, [...this.world.mirrorHide, this.world.rain, this.effects.bloodDecals.mesh, this.effects.holes.mesh], [...this.zombies.alive, ...this.zombies.dying]);
     this.composer.render();
+    this.scene.matrixWorldAutoUpdate = true;
   }
 }
 

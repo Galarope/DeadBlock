@@ -5,6 +5,7 @@
 // Nothing is lost on a failure except the bonus.
 import * as THREE from 'three';
 import { rand, pick, clamp, makeCanvas, canvasTexture } from './util.js';
+import { propObject } from './gfx/props.js';
 
 export const OBJECTIVES = {
   defend: { name: 'DEFEND THE GENERATOR', desc: 'Part of the horde goes for it. Keep it running until the wave is over.', fail: 'The generator was destroyed' },
@@ -103,22 +104,11 @@ export class Objectives {
     const ring = mesh(zone, new THREE.RingGeometry(ZONE_R - 0.14, ZONE_R, 64).rotateX(-Math.PI / 2), this.ringMat, 0, 0.05, 0);
     wall.castShadow = wall.receiveShadow = ring.castShadow = ring.receiveShadow = false;
 
-    // generator: a yellow engine block on a steel frame
+    // generator: a scanned petrol generator, with three status lamps on its frame
     const gen = (this.gen = root());
-    const paint = M({ color: 0xb8861c, roughness: 0.55, metalness: 0.35 }), steel = M({ color: 0x3a3d42, roughness: 0.45, metalness: 0.8 }), dark = M({ color: 0x17181b, roughness: 0.7, metalness: 0.4 });
-    for (const z of [-0.36, 0.36]) {
-      mesh(gen, new THREE.BoxGeometry(1.5, 0.07, 0.07), steel, 0, 0.05, z);
-      mesh(gen, new THREE.BoxGeometry(1.5, 0.06, 0.06), steel, 0, 1.08, z);
-      for (const px of [-0.72, 0.72]) mesh(gen, new THREE.BoxGeometry(0.06, 1.08, 0.06), steel, px, 0.54, z);
-    }
-    mesh(gen, new THREE.BoxGeometry(0.78, 0.62, 0.62), paint, -0.26, 0.42, 0);
-    mesh(gen, new THREE.CylinderGeometry(0.29, 0.29, 0.5, 18).rotateZ(Math.PI / 2), dark, 0.4, 0.42, 0);
-    for (let i = 0; i < 5; i++) mesh(gen, new THREE.CylinderGeometry(0.31, 0.31, 0.025, 18).rotateZ(Math.PI / 2), steel, 0.2 + i * 0.1, 0.42, 0);
-    mesh(gen, new THREE.CylinderGeometry(0.17, 0.17, 1.1, 14).rotateZ(Math.PI / 2), paint, 0, 0.92, 0);
-    mesh(gen, new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8), dark, -0.56, 1.0, -0.2);
-    mesh(gen, new THREE.BoxGeometry(0.34, 0.26, 0.03), dark, -0.3, 0.5, 0.325);
+    gen.add(propObject(this.g.assets.props.generator, { height: 1.1 }));
     this.genLamp = glow(0.4, 3, 0.6);
-    for (const px of [-0.4, -0.3, -0.2]) mesh(gen, new THREE.BoxGeometry(0.05, 0.05, 0.02), this.genLamp, px, 0.55, 0.345).castShadow = false;
+    for (const px of [-0.1, 0, 0.1]) mesh(gen, new THREE.BoxGeometry(0.05, 0.05, 0.03), this.genLamp, px, 1.12, 0.42).castShadow = false;
 
     // nests: lumps of flesh with glowing sacs
     const flesh = M({ color: 0x5e1a1c, roughness: 0.32, metalness: 0.05, emissive: 0x1c0305 });

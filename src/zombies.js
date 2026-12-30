@@ -4,6 +4,7 @@ import { mistPatch } from './gfx/mist.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { rand, pick, clamp, damp, raySphere, rayCapsule, radialTexture } from './util.js';
 import { lifeAdd } from './progress.js';
+import { lodLevel, setLod } from './gfx/lod.js';
 
 const GLOB_G = 12;
 
@@ -445,7 +446,7 @@ export class ZombieManager {
       // level of detail
       // objectives: wp = where a runaway is heading, lure = how much it prefers the generator to players
       wp: null, wpT: 0, lure: Math.random(),
-      animDt: 0, lodSlot: (Math.random() * 12) | 0, shadow: null,
+      animDt: 0, lodSlot: (Math.random() * 12) | 0, shadow: null, lod: -1,
     });
     z.lastPos.copy(pos);
     z.knock.set(0, 0, 0);
@@ -827,6 +828,8 @@ export class ZombieManager {
     _sph.radius = 1.5 * z.k * z.widen + (z.crawl ? 1 : 0);
     const onScreen = this.frustum.intersectsSphere(_sph);
     this.setShadow(z, T.boss || cd < 26);
+    const lod = lodLevel(cd, z.k, z.lod);
+    if (lod !== z.lod) setLod(z.meshes, (z.lod = lod));
     const every = T.boss ? 1 : !onScreen ? 4 : cd < 16 ? 1 : cd < 32 ? 2 : 3;
     z.animDt += dt;
     if (every === 1 || z.hitT > 0 || z.attacking || z.vaultT > 0 || (this.frame + z.lodSlot) % every === 0) {

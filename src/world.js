@@ -6,6 +6,7 @@ import { buildMall } from './maps/mall.js';
 import { atmosphereMixin } from './maps/atmosphere.js';
 import { cosmetic, pbr, boxUV, patchGround, patchFacade, patchGrime, windowTextures } from './gfx/materials.js';
 import { CAR_TYPES, carParts } from './gfx/car.js';
+import { placedProp } from './gfx/props.js';
 import { makeCanvas, canvasTexture, radialTexture, rand, pick, rayAABB, pushOutCircle } from './util.js';
 
 export const FOG_COLOR = 0x121824;
@@ -180,20 +181,6 @@ export class NavGrid {
 const LAYOUT_START = { city: 20862, 'city:props': 36785, docks: 25544, 'docks:yard': 40287, mall: 21035, 'mall:floors': 32601, 'mall:crash': 37288 };
 
 // ------------------------------------------------------------------ textures
-export function chainLinkTexture() {
-  const [c, g] = makeCanvas(64, 64);
-  g.strokeStyle = 'rgba(170,175,180,1)';
-  g.lineWidth = 2.2;
-  g.beginPath();
-  g.moveTo(0, 0); g.lineTo(64, 64);
-  g.moveTo(64, 0); g.lineTo(0, 64);
-  g.moveTo(32, 0); g.lineTo(64, 32); g.lineTo(32, 64); g.lineTo(0, 32); g.closePath();
-  g.stroke();
-  const t = canvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
 export function neonTexture(text, color) {
   const [c, g] = makeCanvas(512, 128);
   g.font = 'bold 92px Bahnschrift, Impact, Arial Black, sans-serif';
@@ -225,6 +212,17 @@ function skylineTexture() {
   return t;
 }
 
+/** Merged geometries need the same plain attributes: downloaded models may pack theirs or lack UVs. */
+function plainAttributes(g) {
+  if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+  for (const [name, a] of Object.entries(g.attributes)) {
+    if (a.array instanceof Float32Array && !a.isInterleavedBufferAttribute && !a.normalized) continue;
+    const out = new Float32Array(a.count * a.itemSize);
+    for (let i = 0; i < a.count; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.getComponent(i, k);
+    g.setAttribute(name, new THREE.BufferAttribute(out, a.itemSize));
+  }
+}
+
 /** Scale the uv attribute of a geometry. */
 export function scaleUV(geo, su, sv, ou = 0, ov = 0) {
   const uv = geo.attributes.uv;
@@ -233,6 +231,9 @@ export function scaleUV(geo, su, sv, ou = 0, ov = 0) {
 }
 
 // ------------------------------------------------------------------ world
+// static geometry above this many vertices per material is cut into square cells (metres)
+const SPLIT_VERTS = 45000, CELL = 40;
+
 export class World {
   constructor(scene, assets, quality, mapId = 'city') {
     this.scene = scene;
@@ -319,7 +320,7 @@ export class World {
       if (o.isLight && o.dispose) o.dispose();
     }
     this.group.traverse((o) => { if (o.isMesh && o.userData.own) o.geometry.dispose(); });
-    this.sky.traverse((o) => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
+    this.sky.traverse((o) => { o.geometry?.dispose(); if (o.material?.map && !this.shared.has(o.material.map)) o.material.map.dispose(); o.material?.dispose(); });
     for (const m of Object.values(this.mat).flat()) {
       for (const k of ['map', 'alphaMap', 'normalMap', 'roughnessMap', 'aoMap']) if (m[k] && !this.shared.has(m[k])) m[k].dispose();
       m.dispose();
@@ -360,9 +361,9 @@ export class World {
       lampHead: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.4).multiplyScalar(3), toneMapped: false }),
       dumpster: patchGrime(metal(0x35553a, { metalness: 0.35, roughness: 1.15 }), { rust: 0.5, mud: 0.8 }),
       crate: new THREE.MeshStandardMaterial({ map: t.crate, roughness: 0.85 }),
-      bag: new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.4 }),
-      fence: new THREE.MeshStandardMaterial({ map: chainLinkTexture(), alphaTest: 0.5, side: THREE.DoubleSide, metalness: 0.6, roughness: 0.5 }),
-      awning: [0x5a1e1e, 0x1e3a5a, 0x2e4a24].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, side: THREE.DoubleSide })),
+      steelBand: metal(0x8a8e94, { metalness: 0.7 }),
+      fence: new THREE.MeshStandardMaterial({ map: t.fence, alphaTest: 0.3, side: THREE.DoubleSide, metalness: 0.6, roughness: 0.5 }),
+      awning: [0x6a2424, 0x24466a, 0x385a2c].map((c) => this.worldTiled(new THREE.MeshStandardMaterial(pbr(P.fabric, { map: false, color: c, normal: 2, side: THREE.DoubleSide })), 0.8)),
       rubble: concrete(0xa09a90, 1.2),
       glass: new THREE.MeshStandardMaterial({ color: 0x223344, emissive: 0x88aacc, emissiveIntensity: 0.6, roughness: 0.2, metalness: 0.5 }),
     };
@@ -389,19 +390,45 @@ export class World {
     const g = geo.index ? geo.toNonIndexed() : geo;
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
     g.clearGroups();
+    plainAttributes(g);
     if (mat.userData.tile) boxUV(g, mat.userData.tile);
     this.static.get(mat).push(g);
   }
 
+  /** Static copy of a downloaded model (merged like the rest). `mats` swaps materials by name. */
+  prop(name, x, y, z, ry = 0, o = {}) {
+    for (const { geo, mat } of placedProp(this.assets.props[name], x, y, z, ry, o)) this.addStatic(geo, o.mats?.(mat.name) ?? mat);
+  }
+
+  /**
+   * Merge the static geometry per material. Detailed materials are also split into map cells, so that
+   * the camera, the mirror and the shadow maps can each skip what they don't see.
+   */
   finalizeStatic() {
+    const box = new THREE.Box3(), size = new THREE.Vector3(), mid = new THREE.Vector3();
     for (const [mat, geos] of this.static) {
-      const merged = mergeGeometries(geos, false);
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.userData.own = true;
-      mesh.castShadow = !mat.transparent && mat !== this.mat.lampHead && !mat.userData.noShadow;
-      mesh.receiveShadow = true;
-      this.group.add(mesh);
-      if (mat.userData.ground || mat.userData.noMirror) this.mirrorHide.push(mesh);
+      const verts = geos.reduce((n, g) => n + g.attributes.position.count, 0);
+      const cells = new Map();
+      for (const g of geos) {
+        let key = 'all';
+        if (verts > SPLIT_VERTS) {
+          box.setFromBufferAttribute(g.attributes.position);
+          box.getSize(size);
+          box.getCenter(mid);
+          key = Math.max(size.x, size.z) > CELL ? 'big' : Math.floor(mid.x / CELL) + ',' + Math.floor(mid.z / CELL);
+        }
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(g);
+      }
+      for (const list of cells.values()) {
+        const mesh = new THREE.Mesh(mergeGeometries(list, false), mat);
+        mesh.userData.own = true;
+        mesh.castShadow = !mat.transparent && mat !== this.mat.lampHead && !mat.userData.noShadow;
+        mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false; // never moves
+        this.group.add(mesh);
+        if (mat.userData.ground || mat.userData.noMirror) this.mirrorHide.push(mesh);
+      }
       geos.forEach((g) => g.dispose());
     }
     this.static.clear();
@@ -414,12 +441,15 @@ export class World {
     g.rotateY(ry);
     g.translate(x, y, z);
     this.addStatic(g, mat);
-    if (collide) {
-      const c = Math.abs(Math.cos(ry)), s = Math.abs(Math.sin(ry));
-      const hx = (w * c + d * s) / 2, hz = (w * s + d * c) / 2;
-      return this.addCollider(x - hx, x + hx, z - hz, z + hz, y - h / 2, y + h / 2, typeof collide === 'object' ? collide : {});
-    }
+    if (collide) return this.boxCollider(w, h, d, x, y, z, ry, typeof collide === 'object' ? collide : {});
     return null;
+  }
+
+  /** Collider around a box turned by ry and centred on (x, y, z). */
+  boxCollider(w, h, d, x, y, z, ry = 0, opts = {}) {
+    const c = Math.abs(Math.cos(ry)), s = Math.abs(Math.sin(ry));
+    const hx = (w * c + d * s) / 2, hz = (w * s + d * c) / 2;
+    return this.addCollider(x - hx, x + hx, z - hz, z + hz, y - h / 2, y + h / 2, opts);
   }
 
   addCollider(minX, maxX, minZ, maxZ, minY = 0, maxY = 10, opts = {}) {
@@ -446,6 +476,8 @@ export class World {
     sc.left = -40; sc.right = 40; sc.top = 40; sc.bottom = -40; sc.near = 1; sc.far = 160;
     moon.shadow.bias = -0.0004;
     moon.shadow.normalBias = 0.03;
+    moon.shadow.autoUpdate = false;
+    moon.shadow.needsUpdate = true;
     this.sceneAdd(moon);
     this.sceneAdd(moon.target);
   }
@@ -477,23 +509,18 @@ export class World {
     }
     sg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     if (this.def.stars) sky.add(new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xaab4cc, size: 1.4, sizeAttenuation: false, fog: false, depthWrite: false })));
-    // moon
-    const [mc, mg] = makeCanvas(256, 256);
-    const grd = mg.createRadialGradient(128, 128, 0, 128, 128, 128);
-    grd.addColorStop(0, 'rgba(255,255,245,1)');
-    grd.addColorStop(0.16, 'rgba(240,244,255,1)');
-    grd.addColorStop(0.2, 'rgba(180,200,255,0.35)');
-    grd.addColorStop(0.5, 'rgba(120,140,200,0.08)');
-    grd.addColorStop(1, 'rgba(0,0,0,0)');
-    mg.fillStyle = grd;
-    mg.fillRect(0, 0, 256, 256);
-    const moonSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTexture(mc), fog: false, depthWrite: false, transparent: true, color: new THREE.Color(1.6, 1.6, 1.7), toneMapped: false }));
-    moonSprite.scale.setScalar(110);
-    this.moonSprite = moonSprite;
-    moonSprite.position.copy(this.moonDir).multiplyScalar(400);
-    moonSprite.visible = this.def.moon;
-    moonSprite.renderOrder = -6;
-    sky.add(moonSprite);
+    // moon: a textured globe (its near side turned to the viewer) with a soft halo
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(14, 32, 16), new THREE.MeshBasicMaterial({ map: this.assets.tex.moon, fog: false, depthWrite: false, transparent: true, color: new THREE.Color(1.1, 1.1, 1.15), toneMapped: false }));
+    moon.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), this.moonDir.clone().negate());
+    moon.position.copy(this.moonDir).multiplyScalar(400);
+    moon.visible = this.def.moon;
+    moon.renderOrder = -6;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture(128, [[0, 0.5], [0.2, 0.35], [0.5, 0.08], [1, 0]]), color: 0xb4c8ff, fog: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }));
+    halo.scale.setScalar(80);
+    halo.renderOrder = -6;
+    moon.add(halo);
+    this.moonSprite = moon;
+    sky.add(moon);
     cosmetic(() => this.buildClouds(sky));
     // distant skyline ring
     const skyTex = skylineTexture();
@@ -617,7 +644,11 @@ export class World {
     this.sbox(w, 0.8, p, this.mat.darkConcrete, cx, h + 0.4, z1 - p / 2);
     this.sbox(p, 0.8, d - 2 * p, this.mat.darkConcrete, x0 + p / 2, h + 0.4, cz);
     this.sbox(p, 0.8, d - 2 * p, this.mat.darkConcrete, x1 - p / 2, h + 0.4, cz);
-    if (Math.random() < 0.5) this.sbox(rand(2, 4), rand(1.5, 3), rand(2, 4), this.mat.metal, cx + rand(-w / 4, w / 4), h + 1, cz + rand(-d / 4, d / 4));
+    if (Math.random() < 0.5) {
+      const bw = rand(2, 4), bh = rand(1.5, 3), bd = rand(2, 4);
+      const px = cx + rand(-w / 4, w / 4), pz = cz + rand(-d / 4, d / 4);
+      this.prop(bw > 3 ? 'utilityBox' : 'aircon', px, h, pz, bd * 1.6, { height: bh * 0.75 });
+    }
     // awnings on street-facing sides
     for (const [side, on] of Object.entries(faces)) {
       if (!on) continue;
@@ -706,11 +737,11 @@ export class World {
       const side = i % 2 ? 1 : -1;
       const kind = (i + Math.floor(len)) % 3;
       if (axis === 'z') {
-        if (kind === 0) this.dumpster(x + side * 1.55, z, Math.PI / 2);
+        if (kind === 0) this.dumpster(x + side * 1.55, z, (-side * Math.PI) / 2);
         else if (kind === 1) this.crateStack(x + side * 1.7, z);
         else this.trash(x + side * 1.8, z);
       } else {
-        if (kind === 0) this.dumpster(x, z + side * 1.55, 0);
+        if (kind === 0) this.dumpster(x, z + side * 1.55, side > 0 ? Math.PI : 0);
         else if (kind === 1) this.crateStack(x, z + side * 1.7);
         else this.trash(x, z + side * 1.8);
       }
@@ -718,8 +749,10 @@ export class World {
   }
 
   dumpster(x, z, ry) {
-    this.sbox(2.6, 1.3, 1.4, this.mat.dumpster, x, 0.65, z, ry, true);
-    this.sbox(2.7, 0.1, 1.5, this.mat.dumpster, x, 1.35, z, ry);
+    const m = this.mat;
+    const mats = (name) => (name === 'Green' ? m.dumpster : name === 'Grey' ? m.steelBand : m.metal);
+    this.prop('dumpster', x, 0, z, ry, { size: [2.7, 1.5, 1.5], mats });
+    this.boxCollider(2.6, 1.3, 1.4, x, 0.65, z, ry);
     this.trash(x + rand(-1, 1), z + rand(-1, 1));
   }
 
@@ -732,10 +765,9 @@ export class World {
 
   trash(x, z) {
     for (let i = 0; i < 4; i++) {
-      const g = new THREE.SphereGeometry(rand(0.25, 0.4), 7, 5);
-      g.scale(1, 0.75, 1);
-      g.translate(x + rand(-0.6, 0.6), 0.2, z + rand(-0.6, 0.6));
-      this.addStatic(g, this.mat.bag);
+      const r = rand(0.25, 0.4);
+      const px = x + rand(-0.6, 0.6), pz = z + rand(-0.6, 0.6);
+      this.prop('trashbag', px, -0.03, pz, r * 97, { height: r * 2 });
     }
   }
 
@@ -876,22 +908,17 @@ export class World {
   }
 
   barrier(x, z, ry) {
-    const shape = new THREE.Shape();
-    shape.moveTo(-0.32, 0);
-    shape.lineTo(0.32, 0);
-    shape.lineTo(0.12, 0.25);
-    shape.lineTo(0.1, 0.82);
-    shape.lineTo(-0.1, 0.82);
-    shape.lineTo(-0.12, 0.25);
-    shape.closePath();
-    const g = new THREE.ExtrudeGeometry(shape, { depth: 3, bevelEnabled: false });
-    g.translate(0, 0, -1.5);
-    g.rotateY(ry);
-    g.translate(x, 0, z);
-    this.addStatic(g, this.mat.concrete);
+    // two concrete blocks end to end
+    for (const d of [-0.75, 0.75]) this.prop('barrier', x + Math.sin(ry) * d, 0, z + Math.cos(ry) * d, ry + Math.PI / 2, { size: [1.5, 0.82, 0.55] });
     const c = Math.abs(Math.cos(ry)), s = Math.abs(Math.sin(ry));
     const hx = (0.64 * c + 3 * s) / 2, hz = (0.64 * s + 3 * c) / 2;
     this.addCollider(x - hx, x + hx, z - hz, z + hz, 0, 0.82, { nav: true });
+  }
+
+  /** A rusty drum to burn things in. */
+  drum(x, z) {
+    this.prop('drum', x, 0, z, x + z, { height: 0.9 });
+    this.addCollider(x - 0.35, x + 0.35, z - 0.35, z + 0.35, 0, 0.9, {});
   }
 
   barrel(x, z, y = 0) {
@@ -976,19 +1003,14 @@ export class World {
     this.addFire(-31.5, 0.9, 45, 0.7, false);
     this.addFire(-46, 0.9, -31.5, 0.7, false);
     this.addFire(31.5, 0.9, -40, 0.7, false);
-    for (const [x, z] of [[-31.5, 45], [-46, -31.5], [31.5, -40]]) {
-      const g = new THREE.CylinderGeometry(0.32, 0.32, 0.9, 12, 1, true);
-      g.translate(x, 0.45, z);
-      this.addStatic(g, this.mat.metal);
-      this.addCollider(x - 0.35, x + 0.35, z - 0.35, z + 0.35, 0, 0.9, {});
-    }
+    for (const [x, z] of [[-31.5, 45], [-46, -31.5], [31.5, -40]]) this.drum(x, z);
 
     // rubble near buildings
     for (let i = 0; i < 40; i++) {
       const side = pick([[-9.5, rand(-60, 60), 'x'], [9.5, rand(-60, -10), 'x'], [rand(-60, -10), -9.5, 'z'], [rand(-60, -10), 9.5, 'z'], [rand(10, 60), -9.5, 'z']]);
-      const g = new THREE.DodecahedronGeometry(rand(0.1, 0.35), 0);
-      g.translate(side[0] + rand(-0.3, 0.3) * (side[2] === 'x' ? 1 : 3), 0.08, side[1] + rand(-0.3, 0.3) * (side[2] === 'z' ? 1 : 3));
-      this.addStatic(g, this.mat.rubble);
+      const r = rand(0.1, 0.35);
+      const px = side[0] + rand(-0.3, 0.3) * (side[2] === 'x' ? 1 : 3), pz = side[1] + rand(-0.3, 0.3) * (side[2] === 'z' ? 1 : 3);
+      this.prop('rock', px, -0.03, pz, r * 40, { length: r * 2.4, mats: () => this.mat.rubble });
     }
   }
 
@@ -1031,7 +1053,7 @@ export class World {
     this.scene.fog.density = dens;
     this.domeMat.uniforms.bottom.value.copy(col);
     this.domeMat.uniforms.top.value.set(red ? 0x0b0204 : this.def.skyTop);
-    this.moonSprite.material.color.setRGB(red ? 3 : 1.6, red ? 0.35 : 1.6, red ? 0.25 : 1.7);
+    this.moonSprite.material.color.setRGB(red ? 2.2 : 1.1, red ? 0.25 : 1.1, red ? 0.18 : 1.15);
     this.moonSprite.visible = this.def.moon || red;
     this.moon.color.set(red ? 0xff6a5a : this.def.moonColor);
     this.fogColor = col.getHex();
@@ -1181,8 +1203,11 @@ export class World {
     for (const b of this.blinkers) b.mesh.visible = (this.time + b.phase) % b.period < b.on;
     this.sky.position.copy(camPos);
     // shadow follows player
-    this.moon.position.copy(focus).addScaledVector(this.moonDir, 60);
-    this.moon.target.position.copy(focus);
+    if ((this.moonTurn = !this.moonTurn)) { // drawn every other frame
+      this.moon.position.copy(focus).addScaledVector(this.moonDir, 60);
+      this.moon.target.position.copy(focus);
+      this.moon.shadow.needsUpdate = true;
+    }
     for (const f of this.fires) {
       if (f.light) f.light.intensity = 60 * (0.75 + 0.25 * Math.sin(this.time * 17 + f.pos.x) * Math.sin(this.time * 7.3));
     }

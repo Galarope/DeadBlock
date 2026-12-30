@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23111%22/%3E%3Ccircle cx=%228%22 cy=%228%22 r=%225%22 fill=%22none%22 stroke=%22%23c22%22 stroke-width=%222%22/%3E%3C/svg%3E" />
+    <link rel="icon" href="/icons/favicon.svg" />
     <title>Dead Block — Zombie Arcade Shooter</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -83,7 +83,7 @@
     <div id="loading" class="screen">
       <div class="logo">DEAD<span>BLOCK</span></div>
       <div class="loadbar"><div id="loadfill"></div></div>
-      <p>Loading assets from the three.js &amp; Babylon.js libraries…</p>
+      <p>Loading models, textures and sounds…</p>
     </div>
 
     <div id="menu" class="screen hidden">
@@ -96,6 +96,7 @@
         <button data-ui="records">Records</button>
         <button data-ui="controls">Controls</button>
         <button data-ui="settings">Settings</button>
+        <button data-ui="credits">Credits</button>
       </div>
       <div id="menu-records"></div>
     </div>
@@ -279,6 +280,10 @@
       <div class="panel hidden wide" id="panel-records">
         <h3>Records</h3>
         <div id="records-body"></div>
+        <button data-ui="back">Done</button>
+      </div>
+      <div class="panel hidden wide" id="panel-credits">
+        <div id="credits-body" class="credits"></div>
         <button data-ui="back">Done</button>
       </div>
       <div class="panel hidden" id="panel-controls">
